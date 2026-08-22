@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Open database — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Open in Adminer</h1>
+  <p class="muted">Submitting credentials to Adminer at <code>{{ launch.url }}</code>. Keep this page private.</p>
+</header>
+<form id="adminer-launch" method="post" action="{{ launch.url }}">
+  <input type="hidden" name="auth[driver]" value="{{ launch.driver }}">
+  <input type="hidden" name="auth[server]" value="{{ launch.server }}">
+  <input type="hidden" name="auth[username]" value="{{ launch.username }}">
+  <input type="hidden" name="auth[password]" value="{{ launch.password }}">
+  <input type="hidden" name="auth[db]" value="{{ launch.db }}">
+  <noscript><button type="submit">Continue to Adminer</button></noscript>
+</form>
+<script>document.getElementById('adminer-launch').submit();</script>
+{% endblock %}

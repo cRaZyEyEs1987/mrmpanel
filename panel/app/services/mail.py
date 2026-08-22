@@ -911,3 +911,141 @@ def list_mailboxes() -> list[str]:
         if line.strip() and not line.startswith("#"):
             lines.append(line.split("|")[0])
     return lines
+
+
+def _smarthost_secret_path() -> Path:
+    return get_settings().data_dir / "secrets" / "mail_smarthost.json"
+
+
+def _smarthost_env_path() -> Path:
+    return get_settings().data_dir / "mail" / "smarthost.env"
+
+
+def load_smarthost() -> dict[str, Any]:
+    """Return smarthost settings (password blanked unless include_secret)."""
+    features = load_features()
+    secret: dict[str, Any] = {}
+    path = _smarthost_secret_path()
+    if path.exists():
+        try:
+            secret = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            secret = {}
+    return {
+        "enabled": bool(features.get("mail_smarthost_enabled")),
+        "host": str(features.get("mail_smarthost_host") or secret.get("host") or "").strip(),
+        "port": str(features.get("mail_smarthost_port") or secret.get("port") or "587").strip(),
+        "username": str(features.get("mail_smarthost_user") or secret.get("username") or "").strip(),
+        "password_set": bool(secret.get("password")),
+        "tls": bool(features.get("mail_smarthost_tls", True)),
+    }
+
+
+def save_smarthost(
+    *,
+    enabled: bool,
+    host: str,
+    port: str,
+    username: str,
+    password: str,
+    tls: bool = True,
+    apply: bool = True,
+) -> dict[str, Any]:
+    """Persist SMTP smarthost and push config into docker-mailserver."""
+    from . import runtime
+
+    host = host.strip()
+    port = (port or "587").strip()
+    username = username.strip()
+    password = password.strip()
+    if enabled and not host:
+        raise ValueError("Smarthost host is required when enabled")
+    try:
+        port_n = int(port)
+        if port_n < 1 or port_n > 65535:
+            raise ValueError
+    except ValueError as exc:
+        raise ValueError("Invalid smarthost port") from exc
+
+    features = load_features()
+    features["mail_smarthost_enabled"] = bool(enabled)
+    features["mail_smarthost_host"] = host
+    features["mail_smarthost_port"] = str(port_n)
+    features["mail_smarthost_user"] = username
+    features["mail_smarthost_tls"] = bool(tls)
+    from ..config import save_features
+
+    save_features(features)
+
+    secret_path = _smarthost_secret_path()
+    secret_path.parent.mkdir(parents=True, exist_ok=True)
+    existing: dict[str, Any] = {}
+    if secret_path.exists():
+        try:
+            existing = json.loads(secret_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+    if password:
+        existing["password"] = password
+    elif not enabled:
+        existing.pop("password", None)
+    existing.update({"host": host, "port": str(port_n), "username": username, "tls": bool(tls)})
+    secret_path.write_text(json.dumps(existing, indent=2) + "\n")
+    secret_path.chmod(0o600)
+
+    _write_smarthost_dms_files(enabled=enabled, host=host, port=str(port_n), username=username, password=existing.get("password") or "", tls=tls)
+    result = {"ok": True, "enabled": enabled, "host": host, "port": str(port_n)}
+    if apply and load_features().get("mail"):
+        # Recreate mail so env_file / relay maps are picked up
+        try:
+            runtime.control_mail("restart")
+        except Exception as exc:  # noqa: BLE001
+            result["restart_error"] = str(exc)
+    return result
+
+
+def _write_smarthost_dms_files(
+    *,
+    enabled: bool,
+    host: str,
+    port: str,
+    username: str,
+    password: str,
+    tls: bool,
+) -> None:
+    cfg = mail_config_dir()
+    env_path = _smarthost_env_path()
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    sasl = cfg / "postfix-sasl-password.cf"
+    relay = cfg / "postfix-relaymap.cf"
+
+    if not enabled or not host:
+        env_path.write_text("# smarthost disabled\n")
+        for path in (sasl, relay):
+            if path.exists():
+                path.write_text("")
+        return
+
+    bracket = f"[{host}]:{port}"
+    lines = [
+        f"DEFAULT_RELAY_HOST={bracket}",
+        f"RELAY_HOST={host}",
+        f"RELAY_PORT={port}",
+    ]
+    if username:
+        lines.append(f"RELAY_USER={username}")
+    if password:
+        lines.append(f"RELAY_PASSWORD={password}")
+    if tls:
+        lines.append("RELAY_HOST_TLS=yes")
+    env_path.write_text("\n".join(lines) + "\n")
+    env_path.chmod(0o600)
+
+    if username and password:
+        sasl.write_text(f"{bracket} {username}:{password}\n")
+        sasl.chmod(0o600)
+    else:
+        sasl.write_text("")
+    # Catch-all relay map so all outbound mail uses the smarthost
+    relay.write_text(f"* {bracket}\n")
+

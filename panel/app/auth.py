@@ -97,6 +97,68 @@ def authenticate(username: str, password: str) -> dict[str, Any] | None:
     return authenticate_hosting_user(username, password)
 
 
+def admin_totp_enabled() -> bool:
+    admin = load_admin() or {}
+    return bool(admin.get("totp_enabled") and admin.get("totp_secret"))
+
+
+def admin_totp_secret() -> str | None:
+    admin = load_admin() or {}
+    secret = str(admin.get("totp_secret") or "").strip()
+    return secret or None
+
+
+def begin_admin_totp_enroll() -> dict[str, str]:
+    """Create a pending TOTP secret for the admin (not enabled until confirm)."""
+    import pyotp
+
+    admin = load_admin() or {}
+    secret = pyotp.random_base32()
+    admin["totp_pending_secret"] = secret
+    _admin_path().write_text(json.dumps(admin, indent=2))
+    _admin_path().chmod(0o600)
+    username = str(admin.get("username") or "admin")
+    uri = pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="mrmpanel")
+    return {"secret": secret, "uri": uri}
+
+
+def confirm_admin_totp_enroll(code: str) -> bool:
+    import pyotp
+
+    admin = load_admin() or {}
+    secret = str(admin.get("totp_pending_secret") or "").strip()
+    if not secret:
+        raise ValueError("No pending TOTP enrollment")
+    if not pyotp.TOTP(secret).verify(code.strip(), valid_window=1):
+        return False
+    admin["totp_secret"] = secret
+    admin["totp_enabled"] = True
+    admin.pop("totp_pending_secret", None)
+    _admin_path().write_text(json.dumps(admin, indent=2))
+    _admin_path().chmod(0o600)
+    return True
+
+
+def disable_admin_totp(password: str) -> None:
+    admin = load_admin() or {}
+    if not verify_admin_password(password, admin):
+        raise ValueError("Password incorrect")
+    admin["totp_enabled"] = False
+    admin.pop("totp_secret", None)
+    admin.pop("totp_pending_secret", None)
+    _admin_path().write_text(json.dumps(admin, indent=2))
+    _admin_path().chmod(0o600)
+
+
+def verify_admin_totp(code: str) -> bool:
+    import pyotp
+
+    secret = admin_totp_secret()
+    if not secret:
+        return False
+    return bool(pyotp.TOTP(secret).verify(str(code or "").strip(), valid_window=1))
+
+
 def is_admin(user: dict[str, Any] | None) -> bool:
     return bool(user and user.get("role") == "admin")
 

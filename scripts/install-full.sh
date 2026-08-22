@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.1.45"
+MRMPANEL_VERSION="0.2.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1241,11 +1241,30 @@ start_stack() {
     export PYTHONPATH="${INSTALL_ROOT}/panel${PYTHONPATH:+:$PYTHONPATH}"
     export MRMPANEL_DATA="${DATA_ROOT}"
     export MRMPANEL_FEATURES="${FEATURES_FILE}"
+    export MRMPANEL_STACKS="${INSTALL_ROOT}/stacks"
     "${INSTALL_ROOT}/panel/.venv/bin/python" - <<'PY' || true
-from app.services import plans
+from pathlib import Path
+from app.services import plans, backups, disk_quota, adminer
+from app.config import ensure_data_dirs
+
+ensure_data_dirs()
 plans.ensure_plans()
 n = plans.backfill_user_plans()
 print(f"[mrmpanel] plans ready (backfilled {n} user(s))")
+# Default daily backups unless already configured
+cfg = backups.load_config()
+if not Path("/var/lib/mrmpanel/backup.json").exists():
+    backups.save_config(cfg)
+else:
+    backups.apply_schedule(cfg)
+try:
+    disk_quota.sync_all_user_quotas()
+except Exception as exc:
+    print(f"[mrmpanel] disk quota sync skipped: {exc}")
+try:
+    adminer.ensure_container()
+except Exception as exc:
+    print(f"[mrmpanel] adminer start skipped: {exc}")
 PY
   ) || warn "Could not seed hosting plans"
 

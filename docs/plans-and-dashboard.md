@@ -29,7 +29,10 @@ Default seeded plans:
 
 - Leave a limit blank in the UI for **Infinite** (`null` in JSON).
 - Assign a plan when creating a user, or change it later on the Users table.
-- Soft enforcement: creating a **domain**, **site**, or **mailbox** fails when that quota is already met. Disk is checked when deploying a new site (`du` on `/home/<user>`).
+- Soft enforcement for **domains / sites / mailboxes**: creating one fails when that quota is already met.
+- **Disk**: measured with `du` on `/home/<user>`. New sites are blocked when over the plan’s `disk_gb`.
+  When the home filesystem has **usrquota** (and `setquota`), the panel also applies an OS hard quota on plan assign.
+  Otherwise disk remains a soft panel limit — the dashboard notes which mode applies.
 - Existing users without `plan_id` are treated as **Unlimited** and backfilled on upgrade.
 
 Hosting users see usage bars on their dashboard; they cannot edit plans.

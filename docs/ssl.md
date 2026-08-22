@@ -17,8 +17,9 @@ certificate is trusted, so you can tell at a glance whether it worked.
 
 The dashboard also checks the current browser session. If it was opened through
 an `http://` address, a red warning shows the exact unsafe link and directs the
-administrator to the secure hostname. HTTP remains available as a recovery path
-for now; a separate option to disable it can be added later.
+administrator to the secure hostname. Once the hostname certificate is trusted,
+you can **disable public `:8080`** from the admin dashboard (Settings / overview
+controls) so only HTTPS remains.
 
 Requirements for the certificate to be issued:
 

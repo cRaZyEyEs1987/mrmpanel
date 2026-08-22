@@ -12,4 +12,4 @@ httpx==0.28.1
 aiosqlite==0.20.0
 email-validator==2.2.0
 dnspython==2.7.0
-starlette==0.41.3
+pyotp==2.9.0

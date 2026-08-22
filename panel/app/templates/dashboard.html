@@ -9,6 +9,37 @@
 {% if flash_ok %}<p class="alert ok">{{ flash_ok }}</p>{% endif %}
 {% if flash_error %}<pre class="alert error service-error">{{ flash_error }}</pre>{% endif %}
 
+{% if backup_card %}
+<section class="ops-section">
+  <h2>Backups</h2>
+  <article class="ops-card ops-card-wide">
+    <div class="ops-card-head">
+      <div>
+        <h3>Scheduled backups</h3>
+        <p class="muted">
+          Schedule: <strong>{{ backup_card.config.schedule }}</strong>
+          · keep {{ backup_card.config.retention }}
+          · <a href="/settings#backups">Settings</a>
+        </p>
+      </div>
+      <span class="pill {% if backup_card.status.last_ok %}ok{% elif backup_card.status.last_error %}bad{% else %}warn{% endif %}">
+        {% if backup_card.status.running %}Running{% elif backup_card.status.last_ok %}OK{% elif backup_card.status.last_error %}Error{% else %}Idle{% endif %}
+      </span>
+    </div>
+    <dl class="ops-meta">
+      <div><dt>Last success</dt><dd>{{ backup_card.status.last_success_at or '—' }}</dd></div>
+      <div><dt>Next run</dt><dd>{{ backup_card.status.next_run or '—' }}</dd></div>
+      <div><dt>Archive</dt><dd class="muted tiny">{{ backup_card.status.last_path or '—' }}</dd></div>
+    </dl>
+    {% if backup_card.status.last_error %}<p class="alert error">{{ backup_card.status.last_error }}</p>{% endif %}
+    <div class="svc-actions">
+      <form method="post" action="/settings/backup/run"><button type="submit">Run backup now</button></form>
+      <a class="btn-muted" href="/settings">Configure</a>
+    </div>
+  </article>
+</section>
+{% endif %}
+
 {% if updates_info %}
 <section class="ops-section">
   <h2>Updates</h2>

@@ -62,6 +62,11 @@ def default_features() -> dict[str, Any]:
         "mail_security_dmarc": False,
         "mail_dmarc_policy": "quarantine",
         "panel_http_public": True,
+        "mail_smarthost_enabled": False,
+        "mail_smarthost_host": "",
+        "mail_smarthost_port": "587",
+        "mail_smarthost_user": "",
+        "mail_smarthost_tls": True,
     }
 
 
@@ -105,15 +110,25 @@ def ensure_data_dirs() -> None:
         "users",
         "dns",
         "webmail-sso",
+        "backups",
     ):
         try:
             (s.data_dir / sub).mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-        try:
-            from .services import plans as plans_svc
+    # Compose requires smarthost.env to exist when mail profile is used
+    try:
+        env = s.data_dir / "mail" / "smarthost.env"
+        env.parent.mkdir(parents=True, exist_ok=True)
+        if not env.exists():
+            env.write_text("# mrmpanel mail smarthost env (empty = direct delivery)\n")
+            env.chmod(0o600)
+    except OSError:
+        pass
+    try:
+        from .services import plans as plans_svc
 
-            plans_svc.ensure_plans()
-            plans_svc.backfill_user_plans()
-        except Exception:
-            pass
+        plans_svc.ensure_plans()
+        plans_svc.backfill_user_plans()
+    except Exception:
+        pass

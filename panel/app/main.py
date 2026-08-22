@@ -13,11 +13,15 @@ from .auth import authenticate, is_admin, is_hosting_user
 from .config import ensure_data_dirs, get_settings, load_features, save_features
 from .csrf import CSRFMiddleware, ensure_csrf_token
 from .services import (
+    adminer as adminer_svc,
+    backups,
     certs,
     databases,
     deploy_jobs,
+    disk_quota,
     dns,
     domains,
+    files as files_svc,
     mail,
     panel_http,
     plans,
@@ -30,6 +34,7 @@ from .services import (
     users,
     webmail_sso,
 )
+from . import auth as auth_mod
 
 ensure_data_dirs()
 settings = get_settings()
@@ -171,10 +176,45 @@ async def login_submit(
             ctx(request, error="Invalid username or password"),
             status_code=401,
         )
+    if is_admin(user) and auth_mod.admin_totp_enabled():
+        request.session["pending_2fa"] = user
+        return RedirectResponse("/login/totp", status_code=303)
+    request.session.pop("pending_2fa", None)
     request.session["user"] = user
     if is_admin(user):
         return RedirectResponse("/", status_code=303)
     return RedirectResponse("/u/", status_code=303)
+
+
+@app.get("/login/totp", response_class=HTMLResponse)
+async def login_totp_page(request: Request):
+    pending = request.session.get("pending_2fa")
+    if not pending:
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(
+        "login_totp.html",
+        ctx(request, error=None, pending_username=pending.get("username")),
+    )
+
+
+@app.post("/login/totp")
+async def login_totp_submit(request: Request, code: str = Form(...)):
+    pending = request.session.get("pending_2fa")
+    if not pending:
+        return RedirectResponse("/login", status_code=303)
+    if not auth_mod.verify_admin_totp(code):
+        return templates.TemplateResponse(
+            "login_totp.html",
+            ctx(
+                request,
+                error="Invalid authenticator code",
+                pending_username=pending.get("username"),
+            ),
+            status_code=401,
+        )
+    request.session.pop("pending_2fa", None)
+    request.session["user"] = pending
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post("/logout")
@@ -244,6 +284,7 @@ async def dashboard(request: Request):
             updates_info=updates_info,
             flash_ok=flash_ok,
             flash_error=flash_error,
+            backup_card=backups.dashboard_card(),
         ),
     )
 
@@ -1379,6 +1420,7 @@ def _settings_ctx(
     dns_report: dict[str, Any] | None = None,
     dns_failed: bool = False,
     security_actions: list[dict[str, str]] | None = None,
+    totp_pending: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     features = load_features()
     pdns_ok = True
@@ -1390,6 +1432,7 @@ def _settings_ctx(
         if features.get("mail") and domain_names
         else []
     )
+    bcfg = backups.load_config()
     return ctx(
         request,
         error=error,
@@ -1399,6 +1442,12 @@ def _settings_ctx(
         dns_failed=dns_failed,
         security_audit=security_audit,
         security_actions=security_actions or [],
+        backup_config=bcfg,
+        backup_status=backups.load_status(),
+        backup_archives=backups.list_archives(bcfg["local_dir"])[:8],
+        smarthost=mail.load_smarthost() if features.get("mail") else {"enabled": False},
+        totp_enabled=auth_mod.admin_totp_enabled(),
+        totp_pending=totp_pending or request.session.get("totp_pending"),
     )
 
 
@@ -2352,6 +2401,506 @@ async def user_plugins_run(request: Request, name: str = Form(...)):
             output=output,
         ),
     )
+
+
+
+
+# ── Backups / smarthost / 2FA settings ─────────────────────────────────
+
+
+@app.post("/settings/backup", response_class=HTMLResponse)
+async def settings_backup_save(
+    request: Request,
+    schedule: str = Form("daily"),
+    retention: str = Form("7"),
+    local_dir: str = Form("/var/backups/mrmpanel"),
+    offsite_rsync: str = Form(""),
+    offsite_s3: str = Form(""),
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    try:
+        local = backups.validate_local_dir(local_dir)
+        backups.save_config(
+            {
+                "schedule": schedule,
+                "retention": int(retention or 7),
+                "local_dir": local,
+                "offsite_rsync": offsite_rsync,
+                "offsite_s3": offsite_s3,
+            }
+        )
+        ok = "Backup settings saved."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+
+
+@app.post("/settings/backup/run")
+async def settings_backup_run(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        result = backups.run_backup(scheduled=False)
+        request.session["dash_ok"] = f"Backup OK: {result.get('archive')}"
+    except Exception as exc:  # noqa: BLE001
+        request.session["dash_error"] = str(exc)
+    ref = request.headers.get("referer") or "/"
+    if "/settings" in ref:
+        return templates.TemplateResponse(
+            "settings.html",
+            _settings_ctx(
+                request,
+                ok=request.session.pop("dash_ok", None),
+                error=request.session.pop("dash_error", None),
+            ),
+        )
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/settings/backup/verify", response_class=HTMLResponse)
+async def settings_backup_verify(request: Request, path: str = Form(...)):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    try:
+        detail = backups.verify_archive(path.strip())
+        if detail.get("ok"):
+            ok = f"Verified {path} ({detail.get('member_count')} members)."
+        else:
+            error = f"Verify failed: missing {detail.get('missing')}"
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+
+
+@app.post("/settings/smarthost", response_class=HTMLResponse)
+async def settings_smarthost_save(
+    request: Request,
+    enabled: str = Form(""),
+    host: str = Form(""),
+    port: str = Form("587"),
+    username: str = Form(""),
+    password: str = Form(""),
+    tls: str = Form(""),
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    try:
+        mail.save_smarthost(
+            enabled=enabled == "on",
+            host=host,
+            port=port,
+            username=username,
+            password=password,
+            tls=tls == "on",
+        )
+        ok = "Smarthost settings saved; mail container restarted when mail is enabled."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+
+
+@app.post("/settings/totp/begin", response_class=HTMLResponse)
+async def settings_totp_begin(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    pending = auth_mod.begin_admin_totp_enroll()
+    request.session["totp_pending"] = pending
+    return templates.TemplateResponse(
+        "settings.html", _settings_ctx(request, totp_pending=pending, ok="Scan the URI, then confirm a code.")
+    )
+
+
+@app.post("/settings/totp/confirm", response_class=HTMLResponse)
+async def settings_totp_confirm(request: Request, code: str = Form(...)):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    try:
+        if auth_mod.confirm_admin_totp_enroll(code):
+            request.session.pop("totp_pending", None)
+            ok = "Admin 2FA enabled."
+        else:
+            error = "Invalid code; try again."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+
+
+@app.post("/settings/totp/disable", response_class=HTMLResponse)
+async def settings_totp_disable(request: Request, password: str = Form(...)):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    try:
+        auth_mod.disable_admin_totp(password)
+        ok = "Admin 2FA disabled."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+
+
+# ── File manager ───────────────────────────────────────────────────────
+
+
+def _files_owner(request: Request) -> str | RedirectResponse:
+    user = current_user(request)
+    if is_admin(user):
+        owner = selected_admin_user(request) or ""
+        if not owner:
+            return RedirectResponse("/users", status_code=303)
+        return owner
+    if is_hosting_user(user):
+        return str(user["username"])
+    return RedirectResponse("/login", status_code=303)
+
+
+@app.get("/files", response_class=HTMLResponse)
+async def files_page(request: Request, path: str = ""):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = _files_owner(request)
+    if isinstance(owner, RedirectResponse):
+        return owner
+    error = None
+    listing = {"rel": "", "entries": [], "parent": None}
+    try:
+        listing = files_svc.list_dir(owner, path)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "files.html",
+        ctx(request, owner=owner, listing=listing, files_base="/files", error=error, ok=None),
+    )
+
+
+@app.get("/files/edit", response_class=HTMLResponse)
+async def files_edit_page(request: Request, path: str = ""):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = _files_owner(request)
+    if isinstance(owner, RedirectResponse):
+        return owner
+    error = None
+    editor = {"rel": path, "content": ""}
+    parent = ""
+    try:
+        editor = files_svc.read_text_file(owner, path)
+        parent = str(Path(editor["rel"]).parent)
+        if parent == ".":
+            parent = ""
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(
+            request,
+            owner=owner,
+            editor=editor,
+            parent=parent,
+            files_base="/files",
+            error=error,
+            ok=None,
+        ),
+    )
+
+
+@app.post("/files/save")
+async def files_save(request: Request, path: str = Form(...), content: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = _files_owner(request)
+    if isinstance(owner, RedirectResponse):
+        return owner
+    error = ok = None
+    editor = {"rel": path, "content": content}
+    try:
+        files_svc.write_text_file(owner, path, content)
+        editor = files_svc.read_text_file(owner, path)
+        ok = "Saved."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(request, owner=owner, editor=editor, parent=parent, files_base="/files", error=error, ok=ok),
+    )
+
+
+@app.post("/files/mkdir")
+async def files_mkdir(request: Request, path: str = Form(""), name: str = Form(...)):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = _files_owner(request)
+    if isinstance(owner, RedirectResponse):
+        return owner
+    try:
+        files_svc.mkdir(owner, path, name)
+    except Exception as exc:  # noqa: BLE001
+        listing = files_svc.list_dir(owner, path) if True else {}
+        try:
+            listing = files_svc.list_dir(owner, path)
+        except Exception:
+            listing = {"rel": path, "entries": [], "parent": None}
+        return templates.TemplateResponse(
+            "files.html",
+            ctx(request, owner=owner, listing=listing, files_base="/files", error=str(exc), ok=None),
+        )
+    return RedirectResponse(f"/files?path={path}", status_code=303)
+
+
+@app.post("/files/upload")
+async def files_upload(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = _files_owner(request)
+    if isinstance(owner, RedirectResponse):
+        return owner
+    form = await request.form()
+    path = str(form.get("path") or "")
+    upload = form.get("file")
+    try:
+        if upload is None or not hasattr(upload, "read"):
+            raise ValueError("No file uploaded")
+        data = await upload.read()
+        files_svc.upload_file(owner, path, getattr(upload, "filename", "upload.bin"), data)
+    except Exception as exc:  # noqa: BLE001
+        listing = {"rel": path, "entries": [], "parent": None}
+        try:
+            listing = files_svc.list_dir(owner, path)
+        except Exception:
+            pass
+        return templates.TemplateResponse(
+            "files.html",
+            ctx(request, owner=owner, listing=listing, files_base="/files", error=str(exc), ok=None),
+        )
+    return RedirectResponse(f"/files?path={path}", status_code=303)
+
+
+@app.post("/files/delete")
+async def files_delete(request: Request, path: str = Form(...)):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = _files_owner(request)
+    if isinstance(owner, RedirectResponse):
+        return owner
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    try:
+        files_svc.delete_path(owner, path)
+    except Exception as exc:  # noqa: BLE001
+        request.session["dash_error"] = str(exc)
+    return RedirectResponse(f"/files?path={parent}", status_code=303)
+
+
+@app.get("/u/files", response_class=HTMLResponse)
+async def user_files_page(request: Request, path: str = ""):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    error = None
+    listing = {"rel": "", "entries": [], "parent": None}
+    try:
+        listing = files_svc.list_dir(owner, path)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "files.html",
+        ctx(request, owner=owner, listing=listing, files_base="/u/files", error=error, ok=None),
+    )
+
+
+@app.get("/u/files/edit", response_class=HTMLResponse)
+async def user_files_edit(request: Request, path: str = ""):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    error = None
+    editor = {"rel": path, "content": ""}
+    parent = ""
+    try:
+        editor = files_svc.read_text_file(owner, path)
+        parent = str(Path(path).parent)
+        if parent == ".":
+            parent = ""
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(request, owner=owner, editor=editor, parent=parent, files_base="/u/files", error=error, ok=None),
+    )
+
+
+@app.post("/u/files/save")
+async def user_files_save(request: Request, path: str = Form(...), content: str = Form("")):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    error = ok = None
+    editor = {"rel": path, "content": content}
+    try:
+        files_svc.write_text_file(owner, path, content)
+        editor = files_svc.read_text_file(owner, path)
+        ok = "Saved."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(request, owner=owner, editor=editor, parent=parent, files_base="/u/files", error=error, ok=ok),
+    )
+
+
+@app.post("/u/files/mkdir")
+async def user_files_mkdir(request: Request, path: str = Form(""), name: str = Form(...)):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    try:
+        files_svc.mkdir(owner, path, name)
+    except Exception as exc:  # noqa: BLE001
+        listing = {"rel": path, "entries": [], "parent": None}
+        try:
+            listing = files_svc.list_dir(owner, path)
+        except Exception:
+            pass
+        return templates.TemplateResponse(
+            "files.html",
+            ctx(request, owner=owner, listing=listing, files_base="/u/files", error=str(exc), ok=None),
+        )
+    return RedirectResponse(f"/u/files?path={path}", status_code=303)
+
+
+@app.post("/u/files/upload")
+async def user_files_upload(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    form = await request.form()
+    path = str(form.get("path") or "")
+    upload = form.get("file")
+    try:
+        if upload is None or not hasattr(upload, "read"):
+            raise ValueError("No file uploaded")
+        data = await upload.read()
+        files_svc.upload_file(owner, path, getattr(upload, "filename", "upload.bin"), data)
+    except Exception as exc:  # noqa: BLE001
+        listing = {"rel": path, "entries": [], "parent": None}
+        try:
+            listing = files_svc.list_dir(owner, path)
+        except Exception:
+            pass
+        return templates.TemplateResponse(
+            "files.html",
+            ctx(request, owner=owner, listing=listing, files_base="/u/files", error=str(exc), ok=None),
+        )
+    return RedirectResponse(f"/u/files?path={path}", status_code=303)
+
+
+@app.post("/u/files/delete")
+async def user_files_delete(request: Request, path: str = Form(...)):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    try:
+        files_svc.delete_path(owner, path)
+    except Exception:
+        pass
+    return RedirectResponse(f"/u/files?path={parent}", status_code=303)
+
+
+# ── Adminer ────────────────────────────────────────────────────────────
+
+
+@app.post("/databases/{db_id}/adminer", response_class=HTMLResponse)
+async def databases_adminer(request: Request, db_id: str):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = selected_admin_user(request)
+    if not owner:
+        return RedirectResponse("/databases", status_code=303)
+    try:
+        adminer_svc.ensure_container()
+        creds = adminer_svc.get_database_credentials(db_id, owner)
+        host = adminer_svc.pick_public_host(owner)
+        launch = adminer_svc.adminer_open_context(creds, host)
+    except Exception as exc:  # noqa: BLE001
+        features = load_features()
+        return templates.TemplateResponse(
+            "databases.html",
+            ctx(
+                request,
+                error=str(exc),
+                ok=None,
+                created=None,
+                hosting_users=users.list_hosting_users(),
+                database_list=databases.list_databases(owner),
+            ),
+        )
+    return templates.TemplateResponse("adminer_launch.html", ctx(request, launch=launch))
+
+
+@app.get("/u/databases", response_class=HTMLResponse)
+async def user_databases_page(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    return templates.TemplateResponse(
+        "user/databases.html",
+        ctx(request, database_list=databases.list_databases(owner), error=None),
+    )
+
+
+@app.post("/u/databases/{db_id}/adminer", response_class=HTMLResponse)
+async def user_databases_adminer(request: Request, db_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    owner = current_user(request)["username"]
+    try:
+        adminer_svc.ensure_container()
+        creds = adminer_svc.get_database_credentials(db_id, owner)
+        host = adminer_svc.pick_public_host(owner)
+        launch = adminer_svc.adminer_open_context(creds, host)
+    except Exception as exc:  # noqa: BLE001
+        return templates.TemplateResponse(
+            "user/databases.html",
+            ctx(request, database_list=databases.list_databases(owner), error=str(exc)),
+        )
+    return templates.TemplateResponse("adminer_launch.html", ctx(request, launch=launch))
+
 
 
 @app.get("/health")

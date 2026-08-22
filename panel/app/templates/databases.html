@@ -39,7 +39,7 @@ Pass:   {{ created.db_password }}</pre>
 </section>
 
 <table class="data">
-  <thead><tr><th>Database</th><th>Owner</th><th>Engine</th><th>Login</th><th>Used by</th></tr></thead>
+  <thead><tr><th>Database</th><th>Owner</th><th>Engine</th><th>Login</th><th>Used by</th><th></th></tr></thead>
   <tbody>
   {% for db in database_list %}
     <tr>
@@ -48,9 +48,15 @@ Pass:   {{ created.db_password }}</pre>
       <td>{{ db.engine }}</td>
       <td>{{ db.db_user }}</td>
       <td>{{ db.site or 'Standalone' }}</td>
+      <td>
+        <form method="post" action="/databases/{{ db.id }}/adminer">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn-muted">Open Adminer</button>
+        </form>
+      </td>
     </tr>
   {% else %}
-    <tr><td colspan="5" class="muted">No databases in this account scope.</td></tr>
+    <tr><td colspan="6" class="muted">No databases in this account scope.</td></tr>
   {% endfor %}
   </tbody>
 </table>

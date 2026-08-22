@@ -84,6 +84,8 @@ services:
       # Hosting-user maildirs live under /home/<user>/<email>/maildir (symlinked into /var/mail)
       - /home:/home
       - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - /var/lib/mrmpanel/mail/smarthost.env
     environment:
       ENABLE_RSPAMD: 1
       ENABLE_OPENDKIM: 1
@@ -105,6 +107,19 @@ services:
         aliases:
           # Lets internal clients validate the same hostname used by the TLS cert.
           - ${MRMPANEL_HOSTNAME:-mail}
+
+  # Shared Adminer for MariaDB/Postgres — Traefik PathPrefix(/dbadmin) via adminer.yml
+  adminer:
+    image: adminer:4.8.1
+    container_name: mrmpanel-adminer
+    profiles: ["web"]
+    restart: unless-stopped
+    environment:
+      ADMINER_DESIGN: pepa-linha
+    networks:
+      - mrmpanel
+    labels:
+      - traefik.enable=false
 
   roundcube-db:
     image: mariadb:11.4

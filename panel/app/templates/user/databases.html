@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}My databases — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>My databases</h1>
+  <p class="muted">Open Adminer for databases you own. Credentials are posted over HTTPS to this server’s /dbadmin/.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+<table class="data">
+  <thead><tr><th>Database</th><th>Engine</th><th>Login</th><th>Used by</th><th></th></tr></thead>
+  <tbody>
+  {% for db in database_list %}
+    <tr>
+      <td>{{ db.db_name }}</td>
+      <td>{{ db.engine }}</td>
+      <td>{{ db.db_user }}</td>
+      <td>{{ db.site or 'Standalone' }}</td>
+      <td>
+        <form method="post" action="/u/databases/{{ db.id }}/adminer">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">Open Adminer</button>
+        </form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="muted">No databases yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

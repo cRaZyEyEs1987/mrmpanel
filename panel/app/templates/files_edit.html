@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ editor.rel }} — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Edit file</h1>
+  <p class="muted"><code>{{ editor.rel }}</code></p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+<p><a href="{{ files_base }}?path={{ parent|urlencode }}">← Back</a></p>
+<form method="post" action="{{ files_base }}/save">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="path" value="{{ editor.rel }}">
+  <label>Content
+    <textarea name="content" rows="24" style="width:100%;font-family:ui-monospace,monospace">{{ editor.content }}</textarea>
+  </label>
+  <button type="submit">Save</button>
+</form>
+{% endblock %}

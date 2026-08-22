@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # One-command mrmpanel backup for same-server upgrade rollback.
 # Captures panel data, hosting homes, /etc/mrmpanel, and Traefik ACME volume.
+#
+# Usage:
+#   mrmpanel-backup [OUT_PATH_OR_DIR]
+#   mrmpanel-backup --verify /path/to/archive.tar.gz
+#   mrmpanel-backup --scheduled
 set -euo pipefail
 
 DATA_ROOT="${MRMPANEL_DATA:-/var/lib/mrmpanel}"
@@ -11,6 +16,45 @@ BACKUP_ROOT="${MRMPANEL_BACKUP_DIR:-/var/backups/mrmpanel}"
 TRAEFIK_VOLUME="${MRMPANEL_TRAEFIK_VOLUME:-mrmpanel_traefik_letsencrypt}"
 
 [[ $(id -u) -eq 0 ]] || { echo "Run as root (sudo mrmpanel-backup)" >&2; exit 1; }
+
+if [[ "${1:-}" == "--verify" ]]; then
+  ARCHIVE="${2:-}"
+  [[ -n "$ARCHIVE" && -f "$ARCHIVE" ]] || { echo "Usage: mrmpanel-backup --verify ARCHIVE.tar.gz" >&2; exit 1; }
+  python3 - "$ARCHIVE" <<'VPY'
+import sys, tarfile
+archive = sys.argv[1]
+required = {"manifest.json", "data/"}
+found = set()
+with tarfile.open(archive, "r:gz") as tar:
+    for member in tar.getmembers():
+        name = member.name.lstrip("./")
+        if name == "manifest.json":
+            found.add("manifest.json")
+        if name == "data" or name.startswith("data/"):
+            found.add("data/")
+missing = sorted(required - found)
+if missing:
+    print(f"VERIFY FAIL: missing {missing}", file=sys.stderr)
+    sys.exit(1)
+print(f"VERIFY OK: {archive}")
+VPY
+  exit 0
+fi
+
+if [[ "${1:-}" == "--scheduled" ]]; then
+  PANEL_PY="${INSTALL_ROOT}/panel/.venv/bin/python"
+  [[ -x "$PANEL_PY" ]] || PANEL_PY=python3
+  PYTHONPATH="${INSTALL_ROOT}/panel" MRMPANEL_DATA="${DATA_ROOT}" MRMPANEL_STACKS="${INSTALL_ROOT}/stacks" MRMPANEL_FEATURES="${DATA_ROOT}/features.json" \
+    "$PANEL_PY" - <<'SPY'
+import os, sys
+sys.path.insert(0, "/opt/mrmpanel/panel")
+from app.services import backups
+result = backups.run_backup(scheduled=True)
+print(result.get("archive") or "")
+SPY
+  exit $?
+fi
+
 [[ -d "$DATA_ROOT" ]] || { echo "Missing data root: $DATA_ROOT" >&2; exit 1; }
 
 OUT="${1:-}"

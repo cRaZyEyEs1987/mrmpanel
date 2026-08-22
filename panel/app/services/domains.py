@@ -217,6 +217,9 @@ def add_domain(
             from . import webmail
 
             webmail.sync_routes()
+            from . import adminer as adminer_svc
+
+            adminer_svc.sync_routes()
         except Exception as exc:
             meta["webmail_warning"] = str(exc)
             _save(meta)
@@ -246,5 +249,8 @@ def delete_domain(domain: str) -> None:
             from . import webmail
 
             webmail.sync_routes()
+            from . import adminer as adminer_svc
+
+            adminer_svc.sync_routes()
         except Exception:
             pass

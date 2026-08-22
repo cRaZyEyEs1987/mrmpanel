@@ -354,6 +354,12 @@ def set_user_plan(username: str, plan_id: str) -> dict[str, Any]:
         raise ValueError("User not found")
     meta["plan_id"] = plan["id"]
     users.save_hosting_user(meta)
+    try:
+        from . import disk_quota
+
+        disk_quota.apply_user_disk_quota(username, plan.get("disk_gb"))
+    except Exception:
+        pass
     return plan
 
 

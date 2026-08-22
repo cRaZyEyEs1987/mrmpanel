@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Two-factor code — {{ title }}{% endblock %}
+{% block body %}
+<div class="login-wrap">
+  <div class="login-card">
+    <img src="/static/img/logo.svg" alt="" class="login-logo" width="64" height="64">
+    <h1>Authenticator code</h1>
+    <p class="muted">Enter the 6-digit code for admin account <strong>{{ pending_username }}</strong>.</p>
+    {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+    <form method="post" action="/login/totp">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required autofocus></label>
+      <button type="submit">Verify</button>
+    </form>
+    <p class="muted tiny"><a href="/login">Cancel</a></p>
+  </div>
+</div>
+{% endblock %}

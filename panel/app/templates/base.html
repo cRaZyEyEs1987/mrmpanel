@@ -49,6 +49,9 @@
         {% if features.mariadb or features.postgres %}
         <a href="/databases" class="nav-child {% if request.url.path.startswith('/databases') %}active{% endif %}">Databases</a>
         {% endif %}
+        {% if features.web %}
+        <a href="/files" class="nav-child {% if request.url.path.startswith('/files') %}active{% endif %}">Files</a>
+        {% endif %}
         {% if features.mail %}
         <a href="/mail" class="nav-child {% if request.url.path.startswith('/mail') %}active{% endif %}">Mail</a>
         {% else %}
@@ -67,9 +70,13 @@
         <a href="/u/domains" class="{% if request.url.path.startswith('/u/domains') %}active{% endif %}">My domains</a>
         {% if features.web %}
         <a href="/u/sites" class="{% if request.url.path.startswith('/u/sites') %}active{% endif %}">My sites</a>
+        <a href="/u/files" class="{% if request.url.path.startswith('/u/files') %}active{% endif %}">Files</a>
         {% endif %}
         {% if features.mail %}
         <a href="/u/mail" class="{% if request.url.path.startswith('/u/mail') %}active{% endif %}">Mail</a>
+        {% endif %}
+        {% if features.mariadb or features.postgres %}
+        <a href="/u/databases" class="{% if request.url.path.startswith('/u/databases') %}active{% endif %}">Databases</a>
         {% endif %}
         <a href="/u/plugins" class="{% if request.url.path.startswith('/u/plugins') %}active{% endif %}">Plugins</a>
         <a href="/u/settings" class="{% if request.url.path.startswith('/u/settings') %}active{% endif %}">Account</a>

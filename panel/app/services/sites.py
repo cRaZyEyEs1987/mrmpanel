@@ -564,6 +564,9 @@ def deploy_site(
             from . import webmail
 
             webmail.sync_routes()
+            from . import adminer as adminer_svc
+
+            adminer_svc.sync_routes()
             p(f"Webmail ready at https://{domain}/webmail/", 95)
         except Exception as exc:  # noqa: BLE001 — site deploy should still succeed
             p(f"Webmail route warning: {exc}", 95)
@@ -1330,6 +1333,9 @@ def delete_site(site_id: str, *, delete_db: bool = False) -> dict[str, Any]:
             from . import webmail
 
             webmail.sync_routes()
+            from . import adminer as adminer_svc
+
+            adminer_svc.sync_routes()
         except Exception:
             pass
 

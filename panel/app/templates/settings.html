@@ -184,4 +184,110 @@
   {% endif %}
 </section>
 {% endif %}
+
+<section class="card-form" style="margin-top:1.5rem" id="backups">
+  <h2>Backups</h2>
+  <p class="muted">
+    Scheduled backups run via a systemd timer. Archives stay on this server;
+    optional rsync or S3 copy runs after each successful backup. Verify restores
+    on a test box before relying on them.
+  </p>
+  {% if backup_status %}
+  <dl class="ops-meta" style="margin-bottom:1rem">
+    <div><dt>Last success</dt><dd>{{ backup_status.last_success_at or '—' }}</dd></div>
+    <div><dt>Last archive</dt><dd><code>{{ backup_status.last_path or '—' }}</code></dd></div>
+    <div><dt>Next run</dt><dd>{{ backup_status.next_run or '—' }}</dd></div>
+    <div><dt>Last error</dt><dd>{% if backup_status.last_error %}<span class="bad">{{ backup_status.last_error }}</span>{% else %}—{% endif %}</dd></div>
+  </dl>
+  {% endif %}
+  <form method="post" action="/settings/backup" class="grid-form">
+    <label>Schedule
+      <select name="schedule">
+        <option value="daily" {% if backup_config.schedule == 'daily' %}selected{% endif %}>Daily (~03:15 UTC)</option>
+        <option value="weekly" {% if backup_config.schedule == 'weekly' %}selected{% endif %}>Weekly (Sunday)</option>
+        <option value="off" {% if backup_config.schedule == 'off' %}selected{% endif %}>Off</option>
+      </select>
+    </label>
+    <label>Keep last N archives
+      <input type="number" name="retention" min="1" max="90" value="{{ backup_config.retention }}">
+    </label>
+    <label>Local directory
+      <input type="text" name="local_dir" value="{{ backup_config.local_dir }}" required>
+    </label>
+    <label>Offsite rsync destination (optional)
+      <input type="text" name="offsite_rsync" value="{{ backup_config.offsite_rsync }}" placeholder="user@host:/path/">
+    </label>
+    <label>Offsite S3 URI (optional, needs aws cli)
+      <input type="text" name="offsite_s3" value="{{ backup_config.offsite_s3 }}" placeholder="s3://bucket/prefix">
+    </label>
+    <button type="submit">Save backup settings</button>
+  </form>
+  <form method="post" action="/settings/backup/run" style="margin-top:0.75rem">
+    <button type="submit">Run backup now</button>
+  </form>
+  {% if backup_archives %}
+  <h3>Recent archives</h3>
+  <ul>
+    {% for a in backup_archives %}
+    <li><code>{{ a.name }}</code> · {{ a.mtime }} ·
+      <form method="post" action="/settings/backup/verify" style="display:inline">
+        <input type="hidden" name="path" value="{{ a.path }}">
+        <button type="submit" class="btn-muted">Verify</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+{% if features.mail %}
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>Outbound mail smarthost</h2>
+  <p class="muted">
+    Direct port-25 delivery is best-effort (IP reputation / PTR). For reliable
+    outbound mail, relay through an SMTP provider. Leave disabled to send directly.
+  </p>
+  <form method="post" action="/settings/smarthost" class="grid-form">
+    <label>
+      <input type="checkbox" name="enabled" {% if smarthost.enabled %}checked{% endif %}>
+      Enable SMTP smarthost relay
+    </label>
+    <label>Host<input type="text" name="host" value="{{ smarthost.host }}" placeholder="smtp.provider.example"></label>
+    <label>Port<input type="text" name="port" value="{{ smarthost.port or '587' }}"></label>
+    <label>Username<input type="text" name="username" value="{{ smarthost.username }}" autocomplete="off"></label>
+    <label>Password<input type="password" name="password" value="" placeholder="{% if smarthost.password_set %}•••••••• (unchanged){% else %}{% endif %}" autocomplete="new-password"></label>
+    <label>
+      <input type="checkbox" name="tls" {% if smarthost.tls %}checked{% endif %}>
+      Prefer TLS to the relay
+    </label>
+    <button type="submit">Save smarthost</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>Admin two-factor authentication</h2>
+  <p class="muted">Optional TOTP (Authenticator app) for the panel admin account only.</p>
+  {% if totp_enabled %}
+  <p class="alert ok">2FA is enabled.</p>
+  <form method="post" action="/settings/totp/disable" class="grid-form">
+    <label>Confirm admin password
+      <input type="password" name="password" required autocomplete="current-password">
+    </label>
+    <button type="submit" class="btn-danger">Disable 2FA</button>
+  </form>
+  {% elif totp_pending %}
+  <p class="muted">Scan this URI in your authenticator, then enter a code:</p>
+  <pre class="code">{{ totp_pending.uri }}</pre>
+  <p class="muted tiny">Secret: <code>{{ totp_pending.secret }}</code></p>
+  <form method="post" action="/settings/totp/confirm" class="grid-form">
+    <label>Code<input name="code" inputmode="numeric" pattern="[0-9]{6}" required></label>
+    <button type="submit">Confirm and enable</button>
+  </form>
+  {% else %}
+  <form method="post" action="/settings/totp/begin">
+    <button type="submit">Begin 2FA setup</button>
+  </form>
+  {% endif %}
+</section>
 {% endblock %}

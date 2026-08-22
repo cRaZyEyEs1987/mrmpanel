@@ -6,15 +6,16 @@ databases, DNS, SSL, and webmail from one admin UI.
 One host Docker engine, Traefik reverse proxy, one container per site hostname,
 optional shared mail/SQL/DNS. No Docker-in-Docker.
 
-> **Warning — not for production.** mrmpanel is early / experimental software.
-> Do **not** use it for production workloads. If you install or run it, you do
-> so **at your own risk**. There is no warranty; expect bugs, breaking changes,
-> and incomplete features.
+> **Scope.** mrmpanel is a **single-host** Docker control panel for small
+> self-hosted / lab / few-client setups. It is not a cluster product and not a
+> WHMCS/billing suite. Mail delivery depends on your IP, PTR, and (recommended)
+> an SMTP smarthost; verify backups with a restore soak before you rely on them.
+> Use at your own risk — there is no warranty.
 
-**Current release:** 0.1.45  
+**Current release:** 0.2.0  
 **Docs / install guides (human-readable):** https://hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
-**Safety rollback (pre-0.1.29):** branch [`safety/pre-0.1.29`](https://github.com/cRaZyEyEs1987/mrmpanel/tree/safety/pre-0.1.29) / tag [`v0.1.28`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.28)
+**Safety rollback (last 0.1.x):** tag [`v0.1.45`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.45)
 
 Compare panels, VPS picks, and mail caveats on the public site:
 
@@ -66,7 +67,7 @@ Features are stored in `/var/lib/mrmpanel/features.json`.
 ## Upgrades
 
 Install **latest** from the mirror (default). To pin an exact release for a
-reproducible box, set `MRMPANEL_VERSION` (e.g. `0.1.45`) before running
+reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.0`) before running
 `install.sh`.
 
 - **Before any `--force` upgrade:** `sudo mrmpanel-backup`
@@ -84,14 +85,20 @@ reproducible box, set `MRMPANEL_VERSION` (e.g. `0.1.45`) before running
 - **Updates** — apply host package updates or upgrade mrmpanel from the release
   mirror (backup first) from the admin dashboard
 - **Hosting plans** — disk / domains / sites / mailboxes quotas (Infinite =
-  unlimited); admin-only create/edit/assign
+  unlimited); soft caps plus OS disk quota when usrquota is available
+- **Backups** — scheduled (systemd timer), retention, optional rsync/S3 offsite,
+  verify, dashboard status; same-server restore for upgrades
+- **File manager** — browse/edit/upload under `/home/<user>` (admin + owning user)
+- **Database UI** — Adminer at `https://<domain>/dbadmin/` with one-click open
 - **Hosting users** with jailed SSH/SFTP and `/home/<user>/…` layouts
 - **Domains** owned by accounts (including separately owned subdomains)
 - **Sites** — WordPress (pick PHP 5.6–8.5 + compatible core, auto-install),
   Laravel (Composer create-project), PHP, Node, Python stacks
 - **Databases** — MariaDB / PostgreSQL, site-linked or standalone
-- **Mail** — mailboxes under `/home/<user>/<email>/maildir`
+- **Mail** — mailboxes under `/home/<user>/<email>/maildir`; optional SMTP
+  **smarthost** relay in Settings for reliable outbound
 - **Webmail** — one shared Roundcube at `https://<domain>/webmail/` (passwordless **Open in webmail** from the Mail menu)
+- **Admin 2FA** — optional TOTP for the panel admin account
 - **Email security (users)** — per-domain SPF/DKIM/DMARC status and Enable missing
 - **DNS** — PowerDNS zones with Domains-page record editor (mail MX/SPF/DKIM/DMARC,
   NS/SOA, and ns1/ns2 glue locked), MX/SPF/DKIM/DMARC helpers, public NS pointing

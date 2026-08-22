@@ -91,7 +91,37 @@ def register_database(info: dict[str, Any], username: str) -> dict[str, Any]:
     )
     path = _registry_dir() / f"{meta['id']}.json"
     path.write_text(json.dumps(meta, indent=2) + "\n")
+    path.chmod(0o600)
+    # Keep password out of the listing file's world-readable peers: dedicated secret
+    secret_dir = get_settings().data_dir / "secrets" / "databases"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    secret_path = secret_dir / f"{meta['id']}.json"
+    secret_path.write_text(
+        json.dumps(
+            {
+                "db_password": info.get("db_password") or "",
+                "db_user": info.get("db_user"),
+                "db_name": info.get("db_name"),
+                "engine": info.get("engine"),
+                "host": info.get("host"),
+                "port": info.get("port"),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    secret_path.chmod(0o600)
     return meta
+
+
+def load_database_secret(db_id: str) -> dict[str, Any]:
+    path = get_settings().data_dir / "secrets" / "databases" / f"{db_id}.json"
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def _safe_ident(value: str) -> str:
