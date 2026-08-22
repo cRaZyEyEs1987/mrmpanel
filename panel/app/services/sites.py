@@ -834,17 +834,60 @@ def _host_ca_docker_args() -> list[str]:
         Path("/etc/pki/tls/certs/ca-bundle.crt"),  # RHEL/Alma/Rocky
         Path("/etc/ssl/certs/ca-certificates.crt"),  # Debian/Ubuntu
     ]
+    container_path = "/etc/ssl/certs/ca-certificates.crt"
     for path in candidates:
         if path.is_file():
+            php_args = (
+                f"-d curl.cainfo={container_path} "
+                f"-d openssl.cafile={container_path}"
+            )
             return [
                 "-v",
-                f"{path}:/etc/ssl/certs/ca-certificates.crt:ro",
+                f"{path}:{container_path}:ro",
                 "-e",
-                "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+                f"SSL_CERT_FILE={container_path}",
                 "-e",
-                "CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt",
+                f"CURL_CA_BUNDLE={container_path}",
+                "-e",
+                f"WP_CLI_PHP_ARGS={php_args}",
             ]
     return []
+
+
+_WP_SALT_KEYS = (
+    "AUTH_KEY",
+    "SECURE_AUTH_KEY",
+    "LOGGED_IN_KEY",
+    "NONCE_KEY",
+    "AUTH_SALT",
+    "SECURE_AUTH_SALT",
+    "LOGGED_IN_SALT",
+    "NONCE_SALT",
+)
+
+
+def _wordpress_write_salts(cfg: Path) -> None:
+    """Write AUTH_KEY / SALT defines locally (no call to api.wordpress.org)."""
+    lines: list[str] = []
+    for key in _WP_SALT_KEYS:
+        raw = secrets.token_urlsafe(64)
+        esc = raw.replace("\\", "\\\\").replace("'", "\\'")
+        lines.append(f"define('{key}', '{esc}');")
+    block = "\n".join(lines) + "\n"
+    text = cfg.read_text(encoding="utf-8", errors="replace")
+    # Remove empty/placeholder salt defines if present
+    for key in _WP_SALT_KEYS:
+        text = re.sub(
+            rf"define\(\s*'{key}'\s*,\s*'[^']*'\s*\)\s*;\s*\n?",
+            "",
+            text,
+        )
+    marker = "/* That's all, stop editing!"
+    if marker in text:
+        text = text.replace(marker, block + "\n" + marker, 1)
+    else:
+        text = text.rstrip() + "\n\n" + block
+    cfg.write_text(text, encoding="utf-8")
 
 
 def _wordpress_auto_install(
@@ -979,6 +1022,7 @@ def _wordpress_auto_install(
         f"--dbpass={db_info['db_password']}",
         f"--dbhost={db_host}",
         "--skip-check",
+        "--skip-salts",
         "--force",
     )
     if not cfg.is_file():
@@ -987,6 +1031,8 @@ def _wordpress_auto_install(
     if create.returncode != 0:
         p("wp config create warned; materializing literal DB_* defines", 94)
     _materialize_wp_config_db(cfg, db_info, db_host)
+    _wordpress_write_salts(cfg)
+    p("Wrote security salts locally (skipped api.wordpress.org)", 94)
 
     p("Checking database connectivity…", 95)
     db_check = _wp(site_cli, "db", "check")
