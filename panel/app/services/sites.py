@@ -160,6 +160,37 @@ def _router_name(cname: str) -> str:
     return "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in cname).strip("-")[:63]
 
 
+def _public_site_url(domain: str) -> str:
+    """Canonical public URL for a site (HTTPS when DNS already points here)."""
+    host = (domain or "").strip().lower().rstrip(".")
+    if not host:
+        return "http://localhost"
+    if domain_points_here(host):
+        return f"https://{host}"
+    return f"http://{host}"
+
+
+def _wordpress_ensure_proxy_https(cfg: Path) -> None:
+    """Teach WordPress that Traefik terminates TLS (X-Forwarded-Proto)."""
+    marker = "/* mrmpanel: trust Traefik HTTPS */"
+    text = cfg.read_text(encoding="utf-8", errors="replace")
+    if marker in text:
+        return
+    snippet = (
+        f"{marker}\n"
+        "if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) "
+        "&& $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {\n"
+        "    $_SERVER['HTTPS'] = 'on';\n"
+        "}\n"
+    )
+    stop = "/* That's all, stop editing!"
+    if stop in text:
+        text = text.replace(stop, snippet + "\n" + stop, 1)
+    else:
+        text = text.rstrip() + "\n\n" + snippet
+    cfg.write_text(text, encoding="utf-8")
+
+
 def domain_points_here(domain: str) -> bool:
     """True when public DNS for domain already resolves to this server's IP.
 
@@ -478,7 +509,7 @@ def deploy_site(
         "db": db_info,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "path": str(domain_dir),
-        "url": f"http://{domain}",
+        "url": _public_site_url(domain),
     }
     if chosen_app:
         meta["app_version"] = chosen_app
@@ -935,7 +966,8 @@ def _wordpress_auto_install(
     p(f"Using {site_cli} (download via {download_cli})", 93)
 
     net = get_settings().docker_network
-    url = f"http://{domain}"
+    url = _public_site_url(domain)
+    p(f"Public site URL: {url}", 93)
     # Same env as the app container — without it getenv_docker defaults to mysql
     wp_env = [
         "-e",
@@ -1032,6 +1064,7 @@ def _wordpress_auto_install(
         p("wp config create warned; materializing literal DB_* defines", 94)
     _materialize_wp_config_db(cfg, db_info, db_host)
     _wordpress_write_salts(cfg)
+    _wordpress_ensure_proxy_https(cfg)
     p("Wrote security salts locally (skipped api.wordpress.org)", 94)
 
     p("Checking database connectivity…", 95)
@@ -1049,7 +1082,10 @@ def _wordpress_auto_install(
     p("Checking if WordPress is already installed…", 95)
     check = _wp(site_cli, "core", "is-installed")
     if check.returncode == 0:
-        p("WordPress already installed — skipping setup", 97)
+        _wordpress_ensure_proxy_https(cfg)
+        _wp(site_cli, "option", "update", "home", url)
+        _wp(site_cli, "option", "update", "siteurl", url)
+        p("WordPress already installed — synced public URL", 97)
         return
 
     p("Running WordPress core install…", 96)
@@ -1082,6 +1118,9 @@ def _wordpress_auto_install(
             err = (result.stderr or result.stdout or "wp core install failed").strip()
             raise RuntimeError(f"WordPress auto-install failed: {err[-1500:]}")
 
+    # Keep home/siteurl on the public scheme so HTTPS pages do not load http:// assets
+    _wp(site_cli, "option", "update", "home", url)
+    _wp(site_cli, "option", "update", "siteurl", url)
     p("WordPress installed (admin account created)", 97)
 
 
@@ -1185,8 +1224,50 @@ def refresh_site_tls(site_id: str) -> dict[str, Any]:
     )
     site["container"] = cname
     site["container_id"] = container.id
+    site["url"] = _public_site_url(domain)
     site["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _save_site(site)
+
+    # WordPress installed with http:// will block CSS on HTTPS (mixed content)
+    if (site.get("stack") or "") == "wordpress" and domain_dir.is_dir():
+        cfg = domain_dir / "wp-config.php"
+        if cfg.is_file():
+            try:
+                _wordpress_ensure_proxy_https(cfg)
+                https_url = f"https://{domain}"
+                php = str(site.get("version") or "8.3")
+                cli = _wordpress_cli_image(php, network=False)
+                ca = _host_ca_docker_args()
+                net = get_settings().docker_network
+                for opt in ("home", "siteurl"):
+                    subprocess.run(
+                        [
+                            "docker",
+                            "run",
+                            "--rm",
+                            "--user",
+                            "0:0",
+                            "--security-opt",
+                            "label=disable",
+                            "--network",
+                            net,
+                            *ca,
+                            "-v",
+                            f"{domain_dir}:/var/www/html",
+                            cli,
+                            "wp",
+                            "--allow-root",
+                            "option",
+                            "update",
+                            opt,
+                            https_url,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+            except Exception:
+                pass
     return site
 
 
