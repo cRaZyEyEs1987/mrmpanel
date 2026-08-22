@@ -9,7 +9,7 @@ default_version: "22"
 container_port: 3000
 workdir: /app
 volume_mount: /app
-command: ["sh", "-c", "npm install && npm run start -- -H 0.0.0.0 -p 3000"]
+command: ["sh", "-c", "npm install && npm run build && npm run start"]
 env:
   NODE_ENV: production
   PORT: "3000"
@@ -19,10 +19,16 @@ starter_files:
       {
         "name": "next-site",
         "version": "1.0.0",
+        "private": true,
         "scripts": {
-          "dev": "npx --yes next@15 dev -H 0.0.0.0 -p 3000",
-          "build": "npx --yes next@15 build",
-          "start": "npx --yes next@15 start"
+          "dev": "next dev -H 0.0.0.0 -p 3000",
+          "build": "next build",
+          "start": "next start -H 0.0.0.0 -p 3000"
+        },
+        "dependencies": {
+          "next": "15.5.7",
+          "react": "^19.0.0",
+          "react-dom": "^19.0.0"
         }
       }
   - path: pages/index.js

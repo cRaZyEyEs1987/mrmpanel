@@ -9,7 +9,7 @@ default_version: "22"
 container_port: 3000
 workdir: /app
 volume_mount: /app
-command: ["node", "server.js"]
+command: ["sh", "-c", "npm install --omit=dev && node server.js"]
 env:
   NODE_ENV: production
   PORT: "3000"
