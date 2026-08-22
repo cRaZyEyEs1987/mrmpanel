@@ -793,15 +793,27 @@ def _laravel_finalize(
     p(f"Laravel installed for http://{domain}", 96)
 
 
-def _wordpress_cli_image(php_version: str) -> str:
-    """Prefer wordpress:cli-php{N}; fall back across nearby CLI tags."""
+def _wordpress_cli_image(php_version: str, *, network: bool = False) -> str:
+    """Resolve a wordpress:cli image.
+
+    ``network=True`` prefers a modern CLI (current CA certs) for HTTPS to
+    wordpress.org. EOL images like cli-php5.6 often fail with cURL error 60.
+    """
     php = (php_version or "8.3").strip() or "8.3"
-    # Prefer exact match, then common fallbacks (old PHP still has cli-php5.6 / 7.x).
-    candidates = [f"wordpress:cli-php{php}"]
-    for alt in ("8.3", "8.2", "8.1", "7.4", "5.6"):
-        tag = f"wordpress:cli-php{alt}"
-        if tag not in candidates:
-            candidates.append(tag)
+    if network:
+        candidates = [
+            "wordpress:cli-php8.3",
+            "wordpress:cli-php8.4",
+            "wordpress:cli-php8.2",
+            "wordpress:cli",
+            f"wordpress:cli-php{php}",
+        ]
+    else:
+        candidates = [f"wordpress:cli-php{php}"]
+        for alt in ("8.3", "8.2", "8.1", "7.4", "5.6"):
+            tag = f"wordpress:cli-php{alt}"
+            if tag not in candidates:
+                candidates.append(tag)
     client = _client()
     for image in candidates:
         try:
@@ -814,6 +826,25 @@ def _wordpress_cli_image(php_version: str) -> str:
             except Exception:
                 continue
     return candidates[0]
+
+
+def _host_ca_docker_args() -> list[str]:
+    """Mount a host CA bundle so older WP-CLI images can verify TLS."""
+    candidates = [
+        Path("/etc/pki/tls/certs/ca-bundle.crt"),  # RHEL/Alma/Rocky
+        Path("/etc/ssl/certs/ca-certificates.crt"),  # Debian/Ubuntu
+    ]
+    for path in candidates:
+        if path.is_file():
+            return [
+                "-v",
+                f"{path}:/etc/ssl/certs/ca-certificates.crt:ro",
+                "-e",
+                "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+                "-e",
+                "CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt",
+            ]
+    return []
 
 
 def _wordpress_auto_install(
@@ -854,9 +885,11 @@ def _wordpress_auto_install(
     if wp_ver:
         p(f"WordPress core unpacked from image: {wp_ver}", 93)
 
-    p(f"Preparing WP-CLI (PHP {php_version})…", 93)
-    cli_image = _wordpress_cli_image(php_version)
-    p(f"Using {cli_image}", 93)
+    p(f"Preparing WP-CLI (site PHP {php_version})…", 93)
+    site_cli = _wordpress_cli_image(php_version, network=False)
+    # Downloads hit api.wordpress.org — use a modern CLI so TLS works on EOL PHP tags
+    download_cli = _wordpress_cli_image(php_version, network=True)
+    p(f"Using {site_cli} (download via {download_cli})", 93)
 
     net = get_settings().docker_network
     url = f"http://{domain}"
@@ -871,8 +904,9 @@ def _wordpress_auto_install(
         "-e",
         f"WORDPRESS_DB_PASSWORD={db_info['db_password']}",
     ]
+    ca_args = _host_ca_docker_args()
 
-    def _wp(*args: str) -> subprocess.CompletedProcess[str]:
+    def _wp(cli_image: str, *args: str) -> subprocess.CompletedProcess[str]:
         cmd = [
             "docker",
             "run",
@@ -884,6 +918,7 @@ def _wordpress_auto_install(
             "--network",
             net,
             *wp_env,
+            *ca_args,
             "-v",
             f"{domain_dir}:/var/www/html",
             cli_image,
@@ -893,20 +928,25 @@ def _wordpress_auto_install(
         ]
         return subprocess.run(cmd, capture_output=True, text=True)
 
-    # Docker image tags can lag or a stale bind-mount can leave 6.7.x — force core from wordpress.org
+    # Docker image tags can lag or a stale bind-mount can leave old core — sync from wordpress.org
     want = (wp_core_version or "").strip()
     p(f"Syncing WordPress core to {want or 'latest'} from wordpress.org…", 93)
     dl_args = ["core", "download", "--force", "--skip-content"]
     if want:
         dl_args.append(f"--version={want}")
-    dl = _wp(*dl_args)
-    if dl.returncode != 0:
-        # Fallback: latest stable if exact minor tag missing on wordpress.org
+    dl = _wp(download_cli, *dl_args)
+    if dl.returncode != 0 and want:
+        err1 = (dl.stderr or dl.stdout or "").strip()
+        # Only fall back to "latest" when the version tag itself is missing — not on TLS errors
+        if "cURL error 60" in err1 or "SSL certificate problem" in err1:
+            raise RuntimeError(
+                f"Could not download WordPress core (TLS): {err1[-1200:]}"
+            )
         p("Exact version download failed — trying latest stable…", 93)
-        dl = _wp("core", "download", "--force", "--skip-content")
-        if dl.returncode != 0:
-            err = (dl.stderr or dl.stdout or "wp core download failed").strip()
-            raise RuntimeError(f"Could not download WordPress core: {err[-1200:]}")
+        dl = _wp(download_cli, "core", "download", "--force", "--skip-content")
+    if dl.returncode != 0:
+        err = (dl.stderr or dl.stdout or "wp core download failed").strip()
+        raise RuntimeError(f"Could not download WordPress core: {err[-1200:]}")
 
     wp_ver = _read_wp_version(domain_dir)
     if wp_ver:
@@ -931,6 +971,7 @@ def _wordpress_auto_install(
         pass
 
     create = _wp(
+        site_cli,
         "config",
         "create",
         f"--dbname={db_info['db_name']}",
@@ -948,11 +989,11 @@ def _wordpress_auto_install(
     _materialize_wp_config_db(cfg, db_info, db_host)
 
     p("Checking database connectivity…", 95)
-    db_check = _wp("db", "check")
+    db_check = _wp(site_cli, "db", "check")
     if db_check.returncode != 0:
         _materialize_wp_config_db(cfg, db_info, db_host)
         time.sleep(2)
-        db_check = _wp("db", "check")
+        db_check = _wp(site_cli, "db", "check")
         if db_check.returncode != 0:
             err = (db_check.stderr or db_check.stdout or "wp db check failed").strip()
             raise RuntimeError(
@@ -960,13 +1001,14 @@ def _wordpress_auto_install(
             )
 
     p("Checking if WordPress is already installed…", 95)
-    check = _wp("core", "is-installed")
+    check = _wp(site_cli, "core", "is-installed")
     if check.returncode == 0:
         p("WordPress already installed — skipping setup", 97)
         return
 
     p("Running WordPress core install…", 96)
     result = _wp(
+        site_cli,
         "core",
         "install",
         f"--url={url}",
@@ -980,6 +1022,7 @@ def _wordpress_auto_install(
         time.sleep(3)
         _materialize_wp_config_db(cfg, db_info, db_host)
         result = _wp(
+            site_cli,
             "core",
             "install",
             f"--url={url}",
