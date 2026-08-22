@@ -794,12 +794,16 @@ def _laravel_finalize(
 
 
 def _wordpress_cli_image(php_version: str) -> str:
-    """Prefer wordpress:cli-php{N}; fall back to cli-php8.3 if that tag is missing."""
+    """Prefer wordpress:cli-php{N}; fall back across nearby CLI tags."""
     php = (php_version or "8.3").strip() or "8.3"
-    preferred = f"wordpress:cli-php{php}"
-    fallback = "wordpress:cli-php8.3"
+    # Prefer exact match, then common fallbacks (old PHP still has cli-php5.6 / 7.x).
+    candidates = [f"wordpress:cli-php{php}"]
+    for alt in ("8.3", "8.2", "8.1", "7.4", "5.6"):
+        tag = f"wordpress:cli-php{alt}"
+        if tag not in candidates:
+            candidates.append(tag)
     client = _client()
-    for image in (preferred, fallback) if preferred != fallback else (preferred,):
+    for image in candidates:
         try:
             client.images.get(image)
             return image
@@ -809,7 +813,7 @@ def _wordpress_cli_image(php_version: str) -> str:
                 return image
             except Exception:
                 continue
-    return fallback
+    return candidates[0]
 
 
 def _wordpress_auto_install(

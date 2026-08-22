@@ -4,18 +4,45 @@ description: WordPress CMS (auto DB + one-click admin setup)
 category: php
 requires: [mariadb]
 preferred_db: mariadb
-image: "wordpress:{app}-php{version}-apache"
-versions: ["8.2", "8.3", "8.4"]
+# Runtime image is PHP-only (Docker Hub keeps wordpress:php*-apache for old PHP).
+# Selected WordPress core is installed via wp core download after the container starts.
+image: "wordpress:php{version}-apache"
+# PHP 6 never shipped — omitted. 5.6 is the last PHP 5; then 7.x and 8.x.
+versions: ["8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4", "7.2", "7.0", "5.6"]
 default_version: "8.3"
 app_version_label: "WordPress version"
-default_app_version: "7.0"
+default_app_version: "7.1"
+# Matrix from WordPress PHP compatibility handbook; only pairs we can run
+# (official wordpress:php{N}-apache + wp core download).
 app_versions:
+  - id: "7.1"
+    php: ["8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4"]
   - id: "7.0"
-    php: ["8.2", "8.3", "8.4"]
+    php: ["8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4"]
   - id: "6.9"
-    php: ["8.2", "8.3", "8.4"]
+    php: ["8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4", "7.2"]
   - id: "6.8"
-    php: ["8.2", "8.3", "8.4"]
+    php: ["8.4", "8.3", "8.2", "8.1", "8.0", "7.4", "7.2"]
+  - id: "6.7"
+    php: ["8.4", "8.3", "8.2", "8.1", "8.0", "7.4", "7.2"]
+  - id: "6.6"
+    php: ["8.3", "8.2", "8.1", "8.0", "7.4", "7.2"]
+  - id: "6.5"
+    php: ["8.3", "8.2", "8.1", "8.0", "7.4", "7.2", "7.0"]
+  - id: "6.4"
+    php: ["8.3", "8.2", "8.1", "8.0", "7.4", "7.2", "7.0"]
+  - id: "6.2"
+    php: ["8.2", "8.1", "8.0", "7.4", "7.2", "7.0", "5.6"]
+  - id: "6.0"
+    php: ["8.1", "8.0", "7.4", "7.2", "7.0", "5.6"]
+  - id: "5.9"
+    php: ["8.1", "8.0", "7.4", "7.2", "7.0", "5.6"]
+  - id: "5.5"
+    php: ["7.4", "7.2", "7.0", "5.6"]
+  - id: "5.0"
+    php: ["7.2", "7.0", "5.6"]
+  - id: "4.9"
+    php: ["7.0", "5.6"]
 container_port: 80
 workdir: /var/www/html
 volume_mount: /var/www/html

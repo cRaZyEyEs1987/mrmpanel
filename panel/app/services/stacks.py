@@ -108,9 +108,13 @@ def validate_app_version(
         raise ValueError(
             f"No app versions support PHP {chosen_php} for stack {stack.get('id')}"
         )
-    chosen = (app or default_app_version(stack) or "").strip()
+    chosen = (app or "").strip()
     if not chosen:
-        chosen = allowed[0]
+        def_app = default_app_version(stack)
+        if def_app and def_app in allowed:
+            chosen = def_app
+        else:
+            chosen = allowed[0]
     if chosen not in {a["id"] for a in apps}:
         raise ValueError(
             f"App version {chosen!r} is not allowed for stack {stack.get('id')} "
