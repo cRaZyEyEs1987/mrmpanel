@@ -37,19 +37,24 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 
         expected = str(request.session.get(SESSION_KEY) or "")
         header_token = request.headers.get(HEADER_NAME)
+        # Prefer the header so we never consume the body (BaseHTTPMiddleware +
+        # request.form() otherwise empties multipart fields for the route —
+        # e.g. managed_domain → "Invalid domain name: ").
+        if _tokens_match(expected, header_token):
+            return await call_next(request)
+
         form_token = None
         content_type = (request.headers.get("content-type") or "").lower()
         if "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
             form = await request.form()
             form_token = form.get(FORM_FIELD)
             if hasattr(form_token, "__iter__") and not isinstance(form_token, str):
-                # Multi-value: take first
                 try:
                     form_token = next(iter(form_token), None)
                 except TypeError:
                     pass
 
-        if not _tokens_match(expected, header_token) and not _tokens_match(
+        if not _tokens_match(
             expected, str(form_token) if form_token is not None else None
         ):
             accept = (request.headers.get("accept") or "").lower()
