@@ -12,6 +12,7 @@
         data-app-versions='{{ (s.app_versions or [])|tojson }}'
         data-default-app="{{ s.default_app_version or '' }}"
         data-app-label="{{ s.app_version_label or 'App version' }}"
+        data-runtime-label="{{ s.runtime_version_label or '' }}"
         {% if loop.first %}checked{% endif %}>
       <span class="stack-card-body">
         <span class="stack-card-head">

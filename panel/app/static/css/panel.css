@@ -198,6 +198,15 @@ code, .code, pre { font-family: var(--mono); font-size: 0.85rem; }
   background: rgba(15, 20, 25, 0.32);
 }
 .deploy-step[hidden] { display: none !important; }
+/* label { display:flex } otherwise overrides the HTML hidden attribute */
+label[hidden],
+[data-version-field][hidden],
+[data-app-version-field][hidden],
+[data-wordpress-fields][hidden],
+[data-laravel-fields][hidden],
+[data-subdomain-field][hidden] {
+  display: none !important;
+}
 .deploy-step legend {
   padding: 0 0.5rem 0 0;
   color: var(--text);

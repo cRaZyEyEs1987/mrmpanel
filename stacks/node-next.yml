@@ -6,6 +6,23 @@ requires: []
 image: "node:{version}-alpine"
 versions: ["18", "20", "22"]
 default_version: "22"
+runtime_version_label: "Node version"
+app_version_label: "Next.js version"
+default_app_version: "15"
+# ``php`` key is the runtime matrix (Node here); same shape as WordPress.
+app_versions:
+  - id: "16"
+    php: ["20", "22"]
+    next: "16.0.7"
+    react: "^19.0.0"
+  - id: "15"
+    php: ["18", "20", "22"]
+    next: "15.5.7"
+    react: "^19.0.0"
+  - id: "14"
+    php: ["18", "20", "22"]
+    next: "14.2.35"
+    react: "^18.3.1"
 container_port: 3000
 workdir: /app
 volume_mount: /app
@@ -26,9 +43,9 @@ starter_files:
           "start": "next start -H 0.0.0.0 -p 3000"
         },
         "dependencies": {
-          "next": "15.5.7",
-          "react": "^19.0.0",
-          "react-dom": "^19.0.0"
+          "next": "{next}",
+          "react": "{react}",
+          "react-dom": "{react}"
         }
       }
   - path: pages/index.js

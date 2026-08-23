@@ -58,7 +58,12 @@ def default_version(stack: dict[str, Any]) -> str | None:
 
 
 def stack_app_versions(stack: dict[str, Any]) -> list[dict[str, Any]]:
-    """Normalize app_versions entries to ``{id, php: [...]}``."""
+    """Normalize app_versions entries to ``{id, php: [...], ...}``.
+
+    The ``php`` list is the compatible *runtime* versions (PHP for WordPress,
+    Node for Next.js). Entries may also use ``node`` or ``runtime`` as aliases.
+    Extra keys (e.g. ``next``, ``react``) are preserved for starter templating.
+    """
     raw = stack.get("app_versions") or []
     out: list[dict[str, Any]] = []
     for entry in raw:
@@ -67,9 +72,56 @@ def stack_app_versions(stack: dict[str, Any]) -> list[dict[str, Any]]:
         app_id = str(entry.get("id") or "").strip()
         if not app_id:
             continue
-        php = [str(p) for p in (entry.get("php") or [])]
-        out.append({"id": app_id, "php": php})
+        runtimes = entry.get("php")
+        if runtimes is None:
+            runtimes = entry.get("node")
+        if runtimes is None:
+            runtimes = entry.get("runtime")
+        php = [str(p) for p in (runtimes or [])]
+        normalized = {"id": app_id, "php": php}
+        for key, value in entry.items():
+            if key in {"id", "php", "node", "runtime"}:
+                continue
+            normalized[key] = value
+        out.append(normalized)
     return out
+
+
+def app_version_entry(stack: dict[str, Any], app_id: str | None) -> dict[str, Any] | None:
+    if not app_id:
+        return None
+    for entry in stack_app_versions(stack):
+        if entry["id"] == str(app_id):
+            return entry
+    return None
+
+
+def starter_substitutions(
+    stack: dict[str, Any],
+    *,
+    version: str | None = None,
+    app_version: str | None = None,
+) -> dict[str, str]:
+    """Build ``{placeholder: value}`` map for starter file content."""
+    subs: dict[str, str] = {
+        "version": str(version or default_version(stack) or ""),
+        "app": str(app_version or default_app_version(stack) or ""),
+    }
+    entry = app_version_entry(stack, app_version or default_app_version(stack))
+    if entry:
+        if entry.get("next"):
+            subs["next"] = str(entry["next"])
+        if entry.get("react"):
+            subs["react"] = str(entry["react"])
+        # Default {app} to the npm next pin when present
+        if entry.get("next") and not subs.get("app"):
+            subs["app"] = str(entry["next"])
+        elif entry.get("next"):
+            subs.setdefault("next", str(entry["next"]))
+    # Sensible fallbacks so templates never leave bare placeholders
+    subs.setdefault("next", "15.5.7")
+    subs.setdefault("react", "^19.0.0")
+    return subs
 
 
 def default_app_version(stack: dict[str, Any]) -> str | None:

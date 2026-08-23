@@ -67,7 +67,14 @@
     versionField.hidden = false;
     versionSelect.setAttribute("required", "required");
     if (versionLabel) {
-      versionLabel.textContent = apps.length ? "PHP version" : "Runtime version";
+      var runtimeLabel = opt.getAttribute("data-runtime-label") || "";
+      if (runtimeLabel) {
+        versionLabel.textContent = runtimeLabel;
+      } else if (apps.length) {
+        versionLabel.textContent = "PHP version";
+      } else {
+        versionLabel.textContent = "Runtime version";
+      }
     }
   }
 

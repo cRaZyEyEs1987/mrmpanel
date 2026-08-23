@@ -90,13 +90,22 @@ def _save_site(meta: dict[str, Any]) -> None:
     (_sites_dir() / f"{meta['id']}.json").write_text(json.dumps(meta, indent=2))
 
 
-def _write_starters(domain_dir: Path, stack: dict[str, Any]) -> None:
+def _write_starters(
+    domain_dir: Path,
+    stack: dict[str, Any],
+    *,
+    substitutions: dict[str, str] | None = None,
+) -> None:
+    subs = substitutions or {}
     for item in stack.get("starter_files") or []:
         rel = item["path"]
         target = domain_dir / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            target.write_text(item.get("content", ""))
+            content = str(item.get("content", ""))
+            for key, value in subs.items():
+                content = content.replace("{" + key + "}", str(value))
+            target.write_text(content)
 
 
 def container_name_for(username: str, domain: str) -> str:
@@ -481,7 +490,15 @@ def deploy_site(
             progress=progress,
         )
 
-    _write_starters(domain_dir, stack)
+    from .stacks import starter_substitutions
+
+    _write_starters(
+        domain_dir,
+        stack,
+        substitutions=starter_substitutions(
+            stack, version=chosen, app_version=chosen_app
+        ),
+    )
 
     site_id = f"{username}__{domain}"
     container, cname, image = _run_container(
