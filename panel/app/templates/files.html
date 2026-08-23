@@ -1,15 +1,24 @@
 {% extends "base.html" %}
-{% block title %}Files — {{ title }}{% endblock %}
+{% block title %}{% if site %}{{ site.domain }} files{% else %}Files{% endif %} — {{ title }}{% endblock %}
 {% block content %}
 <header class="page-head">
+  {% if site %}
+  <h1>Site files — {{ site.domain }}</h1>
+  <p class="muted">
+    Files for this site live under <code>/home/{{ owner }}/{{ listing.scope_rel }}</code>.
+    You cannot leave this folder.
+    {% if sites_back %}<a href="{{ sites_back }}">← Sites</a>{% endif %}
+  </p>
+  {% else %}
   <h1>Files{% if owner %} — {{ owner }}{% endif %}</h1>
-  <p class="muted">Browse and edit files under <code>/home/{{ owner }}</code>. Paths cannot leave that home.</p>
+  <p class="muted">Browse and edit files under <code>/home/{{ owner }}</code>. Paths cannot leave that home. Site document roots are under <code>domains/&lt;hostname&gt;/</code>.</p>
+  {% endif %}
 </header>
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
 {% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
 
 <nav class="muted" style="margin-bottom:1rem">
-  <a href="{{ files_base }}?path=">home</a>{% if listing.rel %} / {{ listing.rel }}{% endif %}
+  <a href="{{ files_base }}?path=">{% if site %}site root{% else %}home{% endif %}</a>{% if listing.rel %} / {{ listing.rel }}{% endif %}
 </nav>
 
 <div class="grid-form" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
@@ -57,7 +66,7 @@
     </td>
   </tr>
   {% else %}
-  <tr><td colspan="4" class="muted">Empty folder</td></tr>
+  <tr><td colspan="4" class="muted">Empty folder — upload files or create a folder to get started.</td></tr>
   {% endfor %}
   </tbody>
 </table>

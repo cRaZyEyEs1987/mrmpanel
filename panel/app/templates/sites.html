@@ -98,6 +98,7 @@
       <td>{{ s.stack }}{% if site_version(s) %} · PHP {{ site_version(s) }}{% endif %}{% if s.app_version %} · WP {{ s.app_version }}{% endif %}</td>
       <td>{% if s.db %}{{ s.db.engine }} / {{ s.db.db_name }}{% else %}—{% endif %}</td>
       <td class="row-actions">
+        <a href="/sites/{{ s.id }}/files">Files</a>
         <form method="post" action="/sites/{{ s.id }}/ssl" title="Request a free Let's Encrypt certificate (the domain must already point to this server)">
           <button type="submit">Enable HTTPS</button>
         </form>

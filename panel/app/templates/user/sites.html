@@ -98,6 +98,7 @@
       <td>{{ s.stack }}{% if site_version(s) %} · PHP {{ site_version(s) }}{% endif %}{% if s.app_version %} · WP {{ s.app_version }}{% endif %}</td>
       <td>{% if s.db %}{{ s.db.engine }}{% else %}—{% endif %}</td>
       <td class="row-actions">
+        <a href="/u/sites/{{ s.id }}/files">Files</a>
         <a href="/u/sites/{{ s.id }}/settings">Settings</a>
         <form method="post" action="/u/sites/{{ s.id }}/delete"
               data-site-delete

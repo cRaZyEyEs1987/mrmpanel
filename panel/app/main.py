@@ -2842,6 +2842,322 @@ async def user_files_delete(request: Request, path: str = Form(...)):
 # ── Adminer ────────────────────────────────────────────────────────────
 
 
+
+# ── Site-scoped file manager ───────────────────────────────────────────
+
+
+def _site_files_access(request: Request, site_id: str, *, admin: bool):
+    """Return (site, owner, scope_rel, files_base, sites_back) or RedirectResponse."""
+    if admin:
+        gate = require_admin(request)
+        if isinstance(gate, RedirectResponse):
+            return gate
+    else:
+        gate = require_hosting_user(request)
+        if isinstance(gate, RedirectResponse):
+            return gate
+    site = sites.get_site(site_id)
+    if not site:
+        return RedirectResponse("/sites" if admin else "/u/sites", status_code=303)
+    owner = str(site.get("username") or "")
+    if admin:
+        # Admin may manage any site; sync selected user for nav consistency
+        if owner:
+            request.session["admin_selected_user"] = owner
+    else:
+        user = current_user(request)
+        if not user or user.get("username") != owner:
+            return RedirectResponse("/u/sites", status_code=303)
+    try:
+        scope_rel = files_svc.site_scope_rel(site)
+    except Exception:
+        return RedirectResponse(
+            ("/sites" if admin else "/u/sites"),
+            status_code=303,
+        )
+    base = f"/sites/{site_id}/files" if admin else f"/u/sites/{site_id}/files"
+    back = "/sites" if admin else "/u/sites"
+    return site, owner, scope_rel, base, back
+
+
+def _site_files_listing_response(request, access, path: str, *, error=None, ok=None):
+    site, owner, scope_rel, files_base, sites_back = access
+    listing = {"rel": "", "entries": [], "parent": None, "scope_rel": scope_rel}
+    err = error
+    try:
+        listing = files_svc.list_dir(owner, path, scope_rel=scope_rel)
+    except Exception as exc:  # noqa: BLE001
+        err = str(exc)
+    return templates.TemplateResponse(
+        "files.html",
+        ctx(
+            request,
+            owner=owner,
+            site=site,
+            listing=listing,
+            files_base=files_base,
+            sites_back=sites_back,
+            error=err,
+            ok=ok,
+        ),
+    )
+
+
+@app.get("/sites/{site_id}/files", response_class=HTMLResponse)
+async def admin_site_files(request: Request, site_id: str, path: str = ""):
+    access = _site_files_access(request, site_id, admin=True)
+    if isinstance(access, RedirectResponse):
+        return access
+    return _site_files_listing_response(request, access, path)
+
+
+@app.get("/sites/{site_id}/files/edit", response_class=HTMLResponse)
+async def admin_site_files_edit(request: Request, site_id: str, path: str = ""):
+    access = _site_files_access(request, site_id, admin=True)
+    if isinstance(access, RedirectResponse):
+        return access
+    site, owner, scope_rel, files_base, sites_back = access
+    error = None
+    editor = {"rel": path, "content": ""}
+    parent = ""
+    try:
+        editor = files_svc.read_text_file(owner, path, scope_rel=scope_rel)
+        parent = str(Path(editor["rel"]).parent)
+        if parent == ".":
+            parent = ""
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(
+            request,
+            owner=owner,
+            site=site,
+            editor=editor,
+            parent=parent,
+            files_base=files_base,
+            sites_back=sites_back,
+            error=error,
+            ok=None,
+        ),
+    )
+
+
+@app.post("/sites/{site_id}/files/save")
+async def admin_site_files_save(
+    request: Request, site_id: str, path: str = Form(...), content: str = Form("")
+):
+    access = _site_files_access(request, site_id, admin=True)
+    if isinstance(access, RedirectResponse):
+        return access
+    site, owner, scope_rel, files_base, sites_back = access
+    error = ok = None
+    editor = {"rel": path, "content": content}
+    try:
+        files_svc.write_text_file(owner, path, content, scope_rel=scope_rel)
+        editor = files_svc.read_text_file(owner, path, scope_rel=scope_rel)
+        ok = "Saved."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(
+            request,
+            owner=owner,
+            site=site,
+            editor=editor,
+            parent=parent,
+            files_base=files_base,
+            sites_back=sites_back,
+            error=error,
+            ok=ok,
+        ),
+    )
+
+
+@app.post("/sites/{site_id}/files/mkdir")
+async def admin_site_files_mkdir(
+    request: Request, site_id: str, path: str = Form(""), name: str = Form(...)
+):
+    access = _site_files_access(request, site_id, admin=True)
+    if isinstance(access, RedirectResponse):
+        return access
+    _site, owner, scope_rel, files_base, _back = access
+    try:
+        files_svc.mkdir(owner, path, name, scope_rel=scope_rel)
+    except Exception as exc:  # noqa: BLE001
+        return _site_files_listing_response(request, access, path, error=str(exc))
+    return RedirectResponse(f"{files_base}?path={path}", status_code=303)
+
+
+@app.post("/sites/{site_id}/files/upload")
+async def admin_site_files_upload(request: Request, site_id: str):
+    access = _site_files_access(request, site_id, admin=True)
+    if isinstance(access, RedirectResponse):
+        return access
+    _site, owner, scope_rel, files_base, _back = access
+    form = await request.form()
+    path = str(form.get("path") or "")
+    upload = form.get("file")
+    try:
+        if upload is None or not hasattr(upload, "read"):
+            raise ValueError("No file uploaded")
+        data = await upload.read()
+        files_svc.upload_file(
+            owner, path, getattr(upload, "filename", "upload.bin"), data, scope_rel=scope_rel
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _site_files_listing_response(request, access, path, error=str(exc))
+    return RedirectResponse(f"{files_base}?path={path}", status_code=303)
+
+
+@app.post("/sites/{site_id}/files/delete")
+async def admin_site_files_delete(request: Request, site_id: str, path: str = Form(...)):
+    access = _site_files_access(request, site_id, admin=True)
+    if isinstance(access, RedirectResponse):
+        return access
+    _site, owner, scope_rel, files_base, _back = access
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    try:
+        files_svc.delete_path(owner, path, scope_rel=scope_rel)
+    except Exception:
+        pass
+    return RedirectResponse(f"{files_base}?path={parent}", status_code=303)
+
+
+@app.get("/u/sites/{site_id}/files", response_class=HTMLResponse)
+async def user_site_files(request: Request, site_id: str, path: str = ""):
+    access = _site_files_access(request, site_id, admin=False)
+    if isinstance(access, RedirectResponse):
+        return access
+    return _site_files_listing_response(request, access, path)
+
+
+@app.get("/u/sites/{site_id}/files/edit", response_class=HTMLResponse)
+async def user_site_files_edit(request: Request, site_id: str, path: str = ""):
+    access = _site_files_access(request, site_id, admin=False)
+    if isinstance(access, RedirectResponse):
+        return access
+    site, owner, scope_rel, files_base, sites_back = access
+    error = None
+    editor = {"rel": path, "content": ""}
+    parent = ""
+    try:
+        editor = files_svc.read_text_file(owner, path, scope_rel=scope_rel)
+        parent = str(Path(editor["rel"]).parent)
+        if parent == ".":
+            parent = ""
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(
+            request,
+            owner=owner,
+            site=site,
+            editor=editor,
+            parent=parent,
+            files_base=files_base,
+            sites_back=sites_back,
+            error=error,
+            ok=None,
+        ),
+    )
+
+
+@app.post("/u/sites/{site_id}/files/save")
+async def user_site_files_save(
+    request: Request, site_id: str, path: str = Form(...), content: str = Form("")
+):
+    access = _site_files_access(request, site_id, admin=False)
+    if isinstance(access, RedirectResponse):
+        return access
+    site, owner, scope_rel, files_base, sites_back = access
+    error = ok = None
+    editor = {"rel": path, "content": content}
+    try:
+        files_svc.write_text_file(owner, path, content, scope_rel=scope_rel)
+        editor = files_svc.read_text_file(owner, path, scope_rel=scope_rel)
+        ok = "Saved."
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    return templates.TemplateResponse(
+        "files_edit.html",
+        ctx(
+            request,
+            owner=owner,
+            site=site,
+            editor=editor,
+            parent=parent,
+            files_base=files_base,
+            sites_back=sites_back,
+            error=error,
+            ok=ok,
+        ),
+    )
+
+
+@app.post("/u/sites/{site_id}/files/mkdir")
+async def user_site_files_mkdir(
+    request: Request, site_id: str, path: str = Form(""), name: str = Form(...)
+):
+    access = _site_files_access(request, site_id, admin=False)
+    if isinstance(access, RedirectResponse):
+        return access
+    _site, owner, scope_rel, files_base, _back = access
+    try:
+        files_svc.mkdir(owner, path, name, scope_rel=scope_rel)
+    except Exception as exc:  # noqa: BLE001
+        return _site_files_listing_response(request, access, path, error=str(exc))
+    return RedirectResponse(f"{files_base}?path={path}", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/files/upload")
+async def user_site_files_upload(request: Request, site_id: str):
+    access = _site_files_access(request, site_id, admin=False)
+    if isinstance(access, RedirectResponse):
+        return access
+    _site, owner, scope_rel, files_base, _back = access
+    form = await request.form()
+    path = str(form.get("path") or "")
+    upload = form.get("file")
+    try:
+        if upload is None or not hasattr(upload, "read"):
+            raise ValueError("No file uploaded")
+        data = await upload.read()
+        files_svc.upload_file(
+            owner, path, getattr(upload, "filename", "upload.bin"), data, scope_rel=scope_rel
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _site_files_listing_response(request, access, path, error=str(exc))
+    return RedirectResponse(f"{files_base}?path={path}", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/files/delete")
+async def user_site_files_delete(request: Request, site_id: str, path: str = Form(...)):
+    access = _site_files_access(request, site_id, admin=False)
+    if isinstance(access, RedirectResponse):
+        return access
+    _site, owner, scope_rel, files_base, _back = access
+    parent = str(Path(path).parent)
+    if parent == ".":
+        parent = ""
+    try:
+        files_svc.delete_path(owner, path, scope_rel=scope_rel)
+    except Exception:
+        pass
+    return RedirectResponse(f"{files_base}?path={parent}", status_code=303)
+
+
+
 @app.post("/databases/{db_id}/adminer", response_class=HTMLResponse)
 async def databases_adminer(request: Request, db_id: str):
     gate = require_admin(request)

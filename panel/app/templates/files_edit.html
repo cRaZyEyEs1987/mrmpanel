@@ -7,7 +7,7 @@
 </header>
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
 {% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
-<p><a href="{{ files_base }}?path={{ parent|urlencode }}">← Back</a></p>
+<p><a href="{{ files_base }}?path={{ parent|urlencode }}">← Back</a>{% if sites_back %} · <a href="{{ sites_back }}">Sites</a>{% endif %}</p>
 <form method="post" action="{{ files_base }}/save">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="path" value="{{ editor.rel }}">

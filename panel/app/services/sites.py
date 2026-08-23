@@ -1274,6 +1274,11 @@ def refresh_site_tls(site_id: str) -> dict[str, Any]:
     return site
 
 
+def site_files_directory(site: dict[str, Any]) -> Path | None:
+    """Public wrapper: on-disk directory for a site's files, if under domains/."""
+    return _site_files_path(site)
+
+
 def _site_files_path(site: dict[str, Any]) -> Path | None:
     """Return the site file tree if it sits under the owner's domains directory."""
     username = str(site.get("username") or "")
