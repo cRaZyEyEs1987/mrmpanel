@@ -85,7 +85,7 @@ Run after restore on a scratch VM (or carefully on the same host):
 Default install is **latest**. To reproduce a specific build:
 
 ```bash
-export MRMPANEL_VERSION=0.2.1
+export MRMPANEL_VERSION=0.2.2
 curl -fsSL https://mrmpanel.hostingandstuff.online/install.sh | sudo bash -s -- --all
 ```
 

@@ -12,7 +12,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 > an SMTP smarthost; verify backups with a restore soak before you rely on them.
 > Use at your own risk — there is no warranty.
 
-**Current release:** 0.2.1  
+**Current release:** 0.2.2  
 **Docs / install guides (human-readable):** https://hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
 **Safety rollback (last 0.1.x):** tag [`v0.1.45`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.45)
@@ -67,7 +67,7 @@ Features are stored in `/var/lib/mrmpanel/features.json`.
 ## Upgrades
 
 Install **latest** from the mirror (default). To pin an exact release for a
-reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.1`) before running
+reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.2`) before running
 `install.sh`.
 
 - **Before any `--force` upgrade:** `sudo mrmpanel-backup`
