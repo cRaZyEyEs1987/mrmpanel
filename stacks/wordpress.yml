@@ -54,4 +54,247 @@ db_env:
   WORDPRESS_DB_PASSWORD: "{db_password}"
 # Panel shows admin user/password fields; install runs via wordpress:cli after deploy
 auto_install: wordpress
-starter_files: []
+starter_files:
+  - path: wp-content/themes/mrmpanel-clean/style.css
+    content: |
+      /*
+      Theme Name: mrmpanel Clean
+      Theme URI: https://hostingandstuff.online/
+      Description: Minimal, modern WordPress theme for mrmpanel
+      Version: 1.0
+      Author: Hosting and Stuff
+      Author URI: https://hostingandstuff.online/
+      License: GPL v2 or later
+      License URI: https://www.gnu.org/licenses/gpl-2.0.html
+      Text Domain: mrmpanel-clean
+      Domain Path: /languages
+      */
+
+      :root {
+        --ink: #10241f;
+        --foam: #f2f7f4;
+        --sea: #1f6f5b;
+        --sand: #e4c59e;
+        --muted: #5c726a;
+        --line: rgba(16, 36, 31, 0.12);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html, body {
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+        line-height: 1.6;
+        color: var(--ink);
+        background: linear-gradient(135deg, var(--foam) 0%, #e8f1ec 100%);
+        min-height: 100vh;
+      }
+
+      a {
+        color: var(--sea);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      header.site-header {
+        background: rgba(255, 255, 255, 0.7);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--line);
+        padding: 1.25rem clamp(1.25rem, 4vw, 3rem);
+        position: sticky;
+        top: 0;
+        z-index: 100;
+      }
+
+      .site-title {
+        margin: 0;
+        font-size: 1.25rem;
+        font-weight: 600;
+        color: var(--sea);
+      }
+
+      main {
+        max-width: 900px;
+        margin: 0 auto;
+        padding: clamp(2rem, 5vw, 4rem) clamp(1.25rem, 4vw, 3rem);
+      }
+
+      .page-title {
+        font-size: clamp(2rem, 6vw, 3.5rem);
+        line-height: 1.1;
+        margin: 0 0 1.5rem 0;
+        color: var(--ink);
+      }
+
+      .post {
+        background: rgba(255, 255, 255, 0.6);
+        backdrop-filter: blur(8px);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: clamp(1.5rem, 3vw, 2.5rem);
+        margin-bottom: 2rem;
+      }
+
+      .post-title {
+        font-size: 1.75rem;
+        margin: 0 0 0.75rem 0;
+      }
+
+      .post-meta {
+        font-size: 0.9rem;
+        color: var(--muted);
+        margin-bottom: 1rem;
+      }
+
+      footer.site-footer {
+        text-align: center;
+        padding: 2rem clamp(1.25rem, 4vw, 3rem);
+        color: var(--muted);
+        font-size: 0.9rem;
+        border-top: 1px solid var(--line);
+        margin-top: 4rem;
+      }
+
+      button, input[type="submit"], input[type="button"] {
+        background: var(--sea);
+        color: #f4faf7;
+        border: none;
+        border-radius: 6px;
+        padding: 0.75rem 1.5rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.2s ease;
+      }
+
+      button:hover, input[type="submit"]:hover {
+        background: #0d3d34;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+  - path: wp-content/themes/mrmpanel-clean/index.php
+    content: |
+      <?php
+      /**
+       * Main template file for mrmpanel Clean theme
+       * This is the most generic template file in a WordPress theme.
+       */
+      get_header();
+      ?>
+      <main id="main" class="site-main">
+        <?php
+        if ( have_posts() ) {
+          while ( have_posts() ) {
+            the_post();
+            ?>
+            <article id="post-<?php the_ID(); ?>" <?php post_class( 'post' ); ?>>
+              <header class="entry-header">
+                <?php
+                if ( is_singular() ) {
+                  the_title( '<h1 class="page-title">', '</h1>' );
+                } else {
+                  the_title( '<h2 class="post-title"><a href="' . esc_url( get_permalink() ) . '" rel="bookmark">', '</a></h2>' );
+                }
+                ?>
+              </header>
+              <div class="entry-meta">
+                <?php echo esc_html( get_the_date() ); ?> by <?php the_author_posts_link(); ?>
+              </div>
+              <div class="entry-content">
+                <?php
+                if ( is_singular() ) {
+                  the_content();
+                } else {
+                  the_excerpt();
+                  echo '<p><a href="' . esc_url( get_permalink() ) . '" class="read-more">Read more →</a></p>';
+                }
+                ?>
+              </div>
+            </article>
+            <?php
+          }
+          the_posts_pagination();
+        } else {
+          echo '<p>No posts found.</p>';
+        }
+        ?>
+      </main>
+      <?php
+      get_footer();
+  - path: wp-content/themes/mrmpanel-clean/header.php
+    content: |
+      <?php
+      /**
+       * Header template for mrmpanel Clean theme
+       */
+      ?>
+      <!DOCTYPE html>
+      <html <?php language_attributes(); ?>>
+      <head>
+        <meta charset="<?php bloginfo( 'charset' ); ?>">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="profile" href="https://gmpg.org/xfn/11">
+        <?php wp_head(); ?>
+      </head>
+      <body <?php body_class(); ?>>
+        <?php wp_body_open(); ?>
+        <header class="site-header">
+          <h1 class="site-title"><a href="<?php echo esc_url( home_url( '/' ) ); ?>"><?php bloginfo( 'name' ); ?></a></h1>
+          <p class="site-description"><?php bloginfo( 'description' ); ?></p>
+        </header>
+  - path: wp-content/themes/mrmpanel-clean/footer.php
+    content: |
+      <?php
+      /**
+       * Footer template for mrmpanel Clean theme
+       */
+      ?>
+      </body>
+      <footer class="site-footer">
+        <p>&copy; <?php echo date( 'Y' ); ?> <?php bloginfo( 'name' ); ?>. Powered by <a href="https://wordpress.org/">WordPress</a> and <a href="https://hostingandstuff.online/">mrmpanel</a>.</p>
+      </footer>
+      <?php wp_footer(); ?>
+      </html>
+  - path: wp-content/themes/mrmpanel-clean/functions.php
+    content: |
+      <?php
+      /**
+       * Functions for mrmpanel Clean theme
+       */
+
+      function mrmpanel_clean_setup() {
+        load_theme_textdomain( 'mrmpanel-clean' );
+        add_theme_support( 'automatic-feed-links' );
+        add_theme_support( 'title-tag' );
+        add_theme_support( 'post-thumbnails' );
+        add_theme_support( 'html5', array(
+          'search-form',
+          'comment-form',
+          'comment-list',
+          'gallery',
+          'caption',
+          'style',
+          'script',
+        ) );
+      }
+      add_action( 'after_setup_theme', 'mrmpanel_clean_setup' );
+
+      function mrmpanel_clean_scripts() {
+        wp_enqueue_style( 'mrmpanel-clean-style', get_stylesheet_uri() );
+      }
+      add_action( 'wp_enqueue_scripts', 'mrmpanel_clean_scripts' );
+

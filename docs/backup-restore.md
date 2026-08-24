@@ -36,6 +36,20 @@ In **Global settings → Backups**:
 
 The admin dashboard shows last success, next run, and last error.
 
+### User site backups (panel)
+
+Hosting users get **Backups** in their sidebar (`/u/backups`):
+
+- Create a per-site archive (site files + linked MariaDB/Postgres dump)
+- Download, restore over the live site, or delete
+- Stored under `/home/<user>/backups/` (counts toward disk quota)
+- Keeps the last 5 backups per site
+- Skips build caches (`node_modules`, `.next`, …); Node sites rebuild on start
+
+Restore requires the site to still be deployed (same stack/DB engine). It stops
+the site container, replaces files, imports the dump into the existing database,
+then starts the container again.
+
 ### Included
 
 - `/var/lib/mrmpanel` (secrets, features, site/domain/user metadata, SQL data
@@ -85,7 +99,7 @@ Run after restore on a scratch VM (or carefully on the same host):
 Default install is **latest**. To reproduce a specific build:
 
 ```bash
-export MRMPANEL_VERSION=0.2.3
+export MRMPANEL_VERSION=0.2.6
 curl -fsSL https://mrmpanel.hostingandstuff.online/install.sh | sudo bash -s -- --all
 ```
 

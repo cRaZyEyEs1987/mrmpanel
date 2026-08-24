@@ -48,8 +48,343 @@ starter_files:
           "react-dom": "{react}"
         }
       }
-  - path: pages/index.js
+  - path: next.config.mjs
+    content: |
+      /** @type {import('next').NextConfig} */
+      const nextConfig = {
+        reactStrictMode: true,
+        poweredByHeader: false,
+      };
+
+      export default nextConfig;
+  - path: jsconfig.json
+    content: |
+      {
+        "compilerOptions": {
+          "baseUrl": ".",
+          "paths": {
+            "@/*": ["./*"]
+          }
+        }
+      }
+  - path: .gitignore
+    content: |
+      node_modules
+      .next
+      out
+      .env*.local
+      npm-debug.log*
+      .DS_Store
+  - path: app/globals.css
+    content: |
+      :root {
+        --ink: #10241f;
+        --foam: #f2f7f4;
+        --mist: #d7e8df;
+        --sea: #1f6f5b;
+        --sea-deep: #0d3d34;
+        --sand: #e4c59e;
+        --muted: #5c726a;
+        --line: rgba(16, 36, 31, 0.12);
+        --shadow: 0 24px 60px rgba(13, 61, 52, 0.18);
+        --font-sans: var(--font-body), "Segoe UI", sans-serif;
+        --font-display: var(--font-display-face), Georgia, serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+      }
+
+      body {
+        color: var(--ink);
+        font-family: var(--font-sans);
+        background:
+          radial-gradient(1200px 700px at 12% -10%, rgba(228, 197, 158, 0.35), transparent 55%),
+          radial-gradient(900px 600px at 100% 0%, rgba(31, 111, 91, 0.18), transparent 50%),
+          linear-gradient(165deg, #f7fbf8 0%, var(--foam) 42%, #e8f1ec 100%);
+        background-attachment: fixed;
+      }
+
+      a {
+        color: inherit;
+      }
+
+      .shell {
+        min-height: 100vh;
+        display: grid;
+        grid-template-rows: auto 1fr auto;
+      }
+
+      .top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1.25rem clamp(1.25rem, 4vw, 3rem);
+      }
+
+      .brand {
+        font-family: var(--font-display);
+        font-size: 1.15rem;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        text-decoration: none;
+      }
+
+      .brand span {
+        color: var(--sea);
+      }
+
+      .status {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        font-size: 0.8rem;
+        color: var(--muted);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .status i {
+        width: 0.55rem;
+        height: 0.55rem;
+        border-radius: 50%;
+        background: var(--sea);
+        box-shadow: 0 0 0 0 rgba(31, 111, 91, 0.45);
+        animation: pulse 2.4s ease-out infinite;
+      }
+
+      .hero {
+        display: grid;
+        align-content: center;
+        gap: clamp(1rem, 2.5vw, 1.75rem);
+        padding: clamp(2rem, 8vh, 5rem) clamp(1.25rem, 4vw, 3rem) clamp(3rem, 10vh, 6rem);
+        max-width: 72rem;
+        width: 100%;
+        margin: 0 auto;
+      }
+
+      .eyebrow {
+        margin: 0;
+        color: var(--sea-deep);
+        font-size: 0.85rem;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        opacity: 0;
+        animation: rise 0.7s ease forwards 0.1s;
+      }
+
+      h1 {
+        margin: 0;
+        max-width: 14ch;
+        font-family: var(--font-display);
+        font-size: clamp(2.8rem, 8vw, 5.4rem);
+        line-height: 0.95;
+        letter-spacing: -0.04em;
+        opacity: 0;
+        animation: rise 0.8s ease forwards 0.22s;
+      }
+
+      .lede {
+        margin: 0;
+        max-width: 36rem;
+        font-size: clamp(1.05rem, 2.2vw, 1.25rem);
+        line-height: 1.55;
+        color: var(--muted);
+        opacity: 0;
+        animation: rise 0.8s ease forwards 0.36s;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        opacity: 0;
+        animation: rise 0.8s ease forwards 0.48s;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 2.75rem;
+        padding: 0.7rem 1.2rem;
+        border-radius: 0.55rem;
+        border: 1px solid transparent;
+        text-decoration: none;
+        font-weight: 600;
+        transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+      }
+
+      .btn:hover {
+        transform: translateY(-1px);
+      }
+
+      .btn-primary {
+        background: var(--sea-deep);
+        color: #f4faf7;
+      }
+
+      .btn-primary:hover {
+        background: var(--sea);
+      }
+
+      .btn-ghost {
+        background: rgba(255, 255, 255, 0.55);
+        border-color: var(--line);
+        color: var(--ink);
+        backdrop-filter: blur(6px);
+      }
+
+      .panel {
+        margin-top: 0.5rem;
+        padding: 1rem 1.15rem;
+        max-width: 36rem;
+        border: 1px solid var(--line);
+        border-radius: 0.85rem;
+        background: rgba(255, 255, 255, 0.58);
+        box-shadow: var(--shadow);
+        backdrop-filter: blur(8px);
+        opacity: 0;
+        animation: rise 0.85s ease forwards 0.6s;
+      }
+
+      .panel code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.9em;
+        color: var(--sea-deep);
+      }
+
+      .foot {
+        padding: 1rem clamp(1.25rem, 4vw, 3rem) 1.5rem;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(14px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @keyframes pulse {
+        0% {
+          box-shadow: 0 0 0 0 rgba(31, 111, 91, 0.45);
+        }
+        70% {
+          box-shadow: 0 0 0 10px rgba(31, 111, 91, 0);
+        }
+        100% {
+          box-shadow: 0 0 0 0 rgba(31, 111, 91, 0);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+
+        .eyebrow,
+        h1,
+        .lede,
+        .actions,
+        .panel {
+          opacity: 1;
+        }
+      }
+  - path: app/layout.js
+    content: |
+      import { Fraunces, Outfit } from "next/font/google";
+      import "./globals.css";
+
+      const body = Outfit({
+        subsets: ["latin"],
+        variable: "--font-body",
+        display: "swap",
+      });
+
+      const display = Fraunces({
+        subsets: ["latin"],
+        variable: "--font-display-face",
+        display: "swap",
+      });
+
+      export const metadata = {
+        title: "{domain}",
+        description: "Your Next.js site is live.",
+      };
+
+      export default function RootLayout({ children }) {
+        return (
+          <html lang="en" className={`${body.variable} ${display.variable}`}>
+            <body>{children}</body>
+          </html>
+        );
+      }
+  - path: app/page.js
     content: |
       export default function Home() {
-        return <main><h1>Next.js site ready</h1></main>;
+        const domain = "{domain}";
+
+        return (
+          <div className="shell">
+            <header className="top">
+              <a className="brand" href="/">
+                {domain}
+              </a>
+              <p className="status">
+                <i aria-hidden="true" />
+                Live
+              </p>
+            </header>
+
+            <main className="hero">
+              <p className="eyebrow">Next.js is ready</p>
+              <h1>{domain}</h1>
+              <p className="lede">
+                Your app is running in production. Replace this page with your
+                product, marketing site, or dashboard — App Router, fonts, and
+                styles are already wired.
+              </p>
+              <div className="actions">
+                <a className="btn btn-primary" href="https://nextjs.org/docs" rel="noreferrer">
+                  Next.js docs
+                </a>
+                <a className="btn btn-ghost" href="/api/health">
+                  Health check
+                </a>
+              </div>
+              <div className="panel">
+                Edit <code>app/page.js</code> and <code>app/globals.css</code> in
+                your site files, then redeploy or let the container rebuild.
+              </div>
+            </main>
+
+            <footer className="foot">Hosted with mrmpanel · Node / Next starter</footer>
+          </div>
+        );
+      }
+  - path: app/api/health/route.js
+    content: |
+      export async function GET() {
+        return Response.json({
+          ok: true,
+          service: "next-site",
+          domain: "{domain}",
+        });
       }

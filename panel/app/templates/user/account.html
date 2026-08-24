@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}My account — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>{{ user.display_name or user.username }}</h1>
+  <p class="muted">Account settings and password management.</p>
+</header>
+
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+
+<section class="card-form">
+  <h2>Change password</h2>
+  <p class="muted">Passwords must be at least 8 characters. This password is used for panel login and SSH/SFTP access.</p>
+  <form method="post" action="/u/account" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Current password
+      <input type="password" name="current_password" required autocomplete="current-password">
+    </label>
+    <label>New password
+      <input type="password" name="new_password" required autocomplete="new-password" minlength="8">
+    </label>
+    <label>Confirm new password
+      <input type="password" name="confirm_password" required autocomplete="new-password" minlength="8">
+    </label>
+    <button type="submit">Update password</button>
+  </form>
+</section>
+
+<section class="card-form">
+  <h2>Account info</h2>
+  <dl style="display:grid;gap:0.5rem;grid-template-columns:auto 1fr">
+    <dt>Username</dt>
+    <dd><code>{{ user.username }}</code></dd>
+    <dt>Home</dt>
+    <dd><code>{{ user.home }}</code></dd>
+    <dt>Display name</dt>
+    <dd>{{ user.display_name or '(none set)' }}</dd>
+  </dl>
+</section>
+{% endblock %}

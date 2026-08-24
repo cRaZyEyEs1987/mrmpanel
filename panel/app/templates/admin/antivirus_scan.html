@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Scan {{ details.scan_id }} — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Scan {{ details.scan_id }}</h1>
+  <p class="muted">{{ details.scan_type or 'scan' }} · {{ details.timestamp }}</p>
+</header>
+
+<section class="ops-section">
+  <h2>Infected files</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Path</th>
+          <th>Signature</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for file in infected %}
+        <tr>
+          <td><code>{{ file.file or file.path or file }}</code></td>
+          <td>{{ file.virus or file.signature or '—' }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="2" class="muted">No infected files in this scan.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted" style="margin-top:1rem"><a href="/admin/antivirus">← Back to antivirus</a></p>
+</section>
+{% endblock %}

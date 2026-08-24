@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Spam filter — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Email spam filter</h1>
+  <p class="muted">Rspamd scores inbound mail for every mailbox on this server. Raise the threshold to catch more spam; whitelist senders that should always get through.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+
+<section class="ops-section">
+  <h2>Engine</h2>
+  <div class="ops-grid">
+    <article class="ops-card">
+      <div class="ops-card-head">
+        <div>
+          <h3>Rspamd</h3>
+          <p class="muted">{{ spam_status.service or 'rspamd' }}</p>
+        </div>
+        <span class="pill {% if spam_status.installed %}ok{% else %}bad{% endif %}">
+          {% if spam_status.installed %}Active{% else %}Inactive{% endif %}
+        </span>
+      </div>
+      {% if not spam_status.installed %}
+      <p class="muted">Start the filter with <code>systemctl start rspamd</code> after the package is installed.</p>
+      {% endif %}
+    </article>
+    <article class="ops-card">
+      <div class="ops-card-head">
+        <div>
+          <h3>Last 7 days</h3>
+          <p class="muted">Scanned {{ stats.total_scanned }} · spam {{ stats.spam_detected }} · ham {{ stats.ham_detected }}</p>
+        </div>
+        <span class="pill {% if stats.spam_detected %}warn{% else %}ok{% endif %}">{{ stats.rejection_rate }}</span>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="card-form">
+  <h2>Filter settings</h2>
+  <form method="post" action="/admin/spam/settings" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>
+      <input type="checkbox" name="enable_spam_filtering" value="true"{% if settings.enable_spam_filtering %} checked{% endif %}>
+      Enable spam filtering
+    </label>
+    <label>Spam threshold
+      <input type="number" name="spam_threshold" step="0.1" min="1" max="20" value="{{ settings.spam_threshold or 6.0 }}">
+    </label>
+    <label>
+      <input type="checkbox" name="greylist_enabled" value="true"{% if settings.greylist_enabled %} checked{% endif %}>
+      Enable greylisting
+    </label>
+    <label>
+      <input type="checkbox" name="dkim_verification" value="true"{% if settings.dkim_verification %} checked{% endif %}>
+      Verify DKIM signatures
+    </label>
+    <label>
+      <input type="checkbox" name="spf_check" value="true"{% if settings.spf_check %} checked{% endif %}>
+      Check SPF records
+    </label>
+    <button type="submit">Save settings</button>
+  </form>
+  <p class="muted tiny" style="margin-top:0.5rem">Default threshold is 6.0. Higher is stricter.</p>
+</section>
+
+<section class="card-form">
+  <h2>Whitelist</h2>
+  <p class="muted">Exact addresses or <code>@domain.com</code> skip spam scoring.</p>
+  <form method="post" action="/admin/spam/whitelist/add" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Address or domain
+      <input type="text" name="email" placeholder="user@example.com or @domain.com" required>
+    </label>
+    <button type="submit">Add to whitelist</button>
+  </form>
+  <div class="table-wrap" style="margin-top:1rem">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Entry</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for email in whitelist %}
+        <tr>
+          <td>{{ email }}</td>
+          <td class="row-actions">
+            <form method="post" action="/admin/spam/whitelist/remove">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="email" value="{{ email }}">
+              <button type="submit" class="danger">Remove</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="2" class="muted">No whitelist entries.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="ops-section">
+  <h2>Top senders</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Sender</th>
+          <th>Count</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for spammer in stats.top_spammers %}
+        <tr>
+          <td>{{ spammer.sender }}</td>
+          <td>{{ spammer.count }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="2" class="muted">No spam senders recorded yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="ops-section">
+  <h2>Recent events</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>When</th>
+          <th>Sender</th>
+          <th>Recipient</th>
+          <th>Subject</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for log in spam_log[:50] %}
+        <tr>
+          <td>{{ log.timestamp }}</td>
+          <td>{{ log.sender or '—' }}</td>
+          <td>{{ log.recipient or '—' }}</td>
+          <td>{{ (log.subject or '—')[:50] }}</td>
+          <td>{{ log.action or 'tagged' }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="muted">No recent spam events.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

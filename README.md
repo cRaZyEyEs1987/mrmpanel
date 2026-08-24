@@ -12,7 +12,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 > an SMTP smarthost; verify backups with a restore soak before you rely on them.
 > Use at your own risk — there is no warranty.
 
-**Current release:** 0.2.3  
+**Current release:** 0.3.7  
 **Docs / install guides (human-readable):** https://hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
 **Safety rollback (last 0.1.x):** tag [`v0.1.45`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.45)
@@ -67,7 +67,7 @@ Features are stored in `/var/lib/mrmpanel/features.json`.
 ## Upgrades
 
 Install **latest** from the mirror (default). To pin an exact release for a
-reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.3`) before running
+reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.6`) before running
 `install.sh`.
 
 - **Before any `--force` upgrade:** `sudo mrmpanel-backup`
@@ -89,6 +89,8 @@ reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.3`) before running
 - **Backups** — scheduled (systemd timer), retention, optional rsync/S3 offsite,
   verify, dashboard status; same-server restore for upgrades
 - **File manager** — browse/edit/upload under `/home/<user>` (admin + owning user)
+- **Site backups (users)** — create / download / restore / delete per-site archives
+  (files + linked DB) under `/home/<user>/backups/`
 - **Database UI** — Adminer at `https://<domain>/dbadmin/` with one-click open
 - **Hosting users** with jailed SSH/SFTP and `/home/<user>/…` layouts
 - **Domains** owned by accounts (including separately owned subdomains)

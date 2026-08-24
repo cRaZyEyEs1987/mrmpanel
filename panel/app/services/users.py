@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..config import get_settings, load_features
 
-HOME_SUBDIRS = ("domains", "config", "mail", "plugins", "logs")
+HOME_SUBDIRS = ("domains", "config", "mail", "plugins", "logs", "backups")
 JAIL_SHELL = "/usr/local/bin/mrmpanel-jail-shell"
 
 

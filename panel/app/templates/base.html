@@ -26,6 +26,11 @@
         <a href="/users" class="{% if request.url.path.startswith('/users') %}active{% endif %}">Users</a>
         <a href="/settings" class="{% if request.url.path.startswith('/settings') %}active{% endif %}">Global settings</a>
       </nav>
+      <nav class="nav-security" aria-label="Security">
+        <p class="nav-section-title">Security</p>
+        <a href="/admin/antivirus" class="{% if request.url.path.startswith('/admin/antivirus') %}active{% endif %}">Antivirus</a>
+        <a href="/admin/spam" class="{% if request.url.path.startswith('/admin/spam') %}active{% endif %}">Spam filter</a>
+      </nav>
       <div class="nav-account">
       <p class="nav-section-title">Account</p>
       {% if admin_users %}
@@ -70,6 +75,7 @@
         <a href="/u/domains" class="{% if request.url.path.startswith('/u/domains') %}active{% endif %}">My domains</a>
         {% if features.web %}
         <a href="/u/sites" class="{% if request.url.path.startswith('/u/sites') %}active{% endif %}">My sites</a>
+        <a href="/u/backups" class="{% if request.url.path.startswith('/u/backups') %}active{% endif %}">Backups</a>
         <a href="/u/files" class="{% if request.url.path.startswith('/u/files') %}active{% endif %}">Files</a>
         {% endif %}
         {% if features.mail %}
@@ -79,7 +85,8 @@
         <a href="/u/databases" class="{% if request.url.path.startswith('/u/databases') %}active{% endif %}">Databases</a>
         {% endif %}
         <a href="/u/plugins" class="{% if request.url.path.startswith('/u/plugins') %}active{% endif %}">Plugins</a>
-        <a href="/u/settings" class="{% if request.url.path.startswith('/u/settings') %}active{% endif %}">Account</a>
+        <a href="/u/account" class="{% if request.url.path.startswith('/u/account') %}active{% endif %}">Account</a>
+        <a href="/u/settings" class="{% if request.url.path.startswith('/u/settings') %}active{% endif %}">Settings</a>
       </nav>
       {% endif %}
       <form method="post" action="/logout" class="logout">

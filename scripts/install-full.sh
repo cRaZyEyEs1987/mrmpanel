@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.2.3"
+MRMPANEL_VERSION="0.3.7"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -957,6 +957,7 @@ install_jail_helpers() {
   install -m 0644 "${INSTALL_ROOT}/scripts/bashrc-jail" /etc/mrmpanel/bashrc-jail
   install -m 0755 "${INSTALL_ROOT}/scripts/mrmpanel-backup.sh" /usr/sbin/mrmpanel-backup
   install -m 0755 "${INSTALL_ROOT}/scripts/mrmpanel-restore.sh" /usr/sbin/mrmpanel-restore
+  install -m 0755 "${INSTALL_ROOT}/scripts/mrmpanel-avscan.sh" /usr/sbin/mrmpanel-avscan
   # Compatibility for hosts that already look in /usr/local/bin
   ln -sfn /usr/sbin/mrmpanel-backup /usr/local/bin/mrmpanel-backup
   ln -sfn /usr/sbin/mrmpanel-restore /usr/local/bin/mrmpanel-restore
@@ -1244,7 +1245,7 @@ start_stack() {
     export MRMPANEL_STACKS="${INSTALL_ROOT}/stacks"
     "${INSTALL_ROOT}/panel/.venv/bin/python" - <<'PY' || true
 from pathlib import Path
-from app.services import plans, backups, disk_quota, adminer
+from app.services import plans, backups, disk_quota, adminer, antivirus
 from app.config import ensure_data_dirs
 
 ensure_data_dirs()
@@ -1265,6 +1266,10 @@ try:
     adminer.ensure_container()
 except Exception as exc:
     print(f"[mrmpanel] adminer start skipped: {exc}")
+try:
+    antivirus.sync_schedule()
+except Exception as exc:
+    print(f"[mrmpanel] antivirus schedule skipped: {exc}")
 PY
   ) || warn "Could not seed hosting plans"
 

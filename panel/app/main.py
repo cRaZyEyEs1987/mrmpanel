@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -14,6 +14,7 @@ from .config import ensure_data_dirs, get_settings, load_features, save_features
 from .csrf import CSRFMiddleware, ensure_csrf_token
 from .services import (
     adminer as adminer_svc,
+    antivirus,
     backups,
     certs,
     databases,
@@ -22,17 +23,22 @@ from .services import (
     dns,
     domains,
     files as files_svc,
+    git_deploy,
     mail,
     panel_http,
     plans,
     plugins,
     runtime,
     server_health,
+    site_backups,
+    site_logs,
     sites,
+    spam,
     stacks,
     updates,
     users,
     webmail_sso,
+    wp_actions,
 )
 from . import auth as auth_mod
 
@@ -1569,6 +1575,187 @@ async def settings_dns_debug(request: Request, domain: str = Form("")):
     )
 
 
+# ── Antivirus routes ───────────────────────────────────────────────────────
+
+
+@app.get("/admin/antivirus", response_class=HTMLResponse)
+async def admin_antivirus(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    av_status = antivirus.get_clamav_status()
+    scans = antivirus.list_scans()
+    quarantine = antivirus.list_quarantine()
+    return templates.TemplateResponse(
+        "admin/antivirus.html",
+        ctx(
+            request,
+            av_status=av_status,
+            scans=scans,
+            quarantine=quarantine,
+            ok=request.session.pop("av_ok", None),
+            error=request.session.pop("av_error", None),
+        ),
+    )
+
+
+@app.post("/admin/antivirus/enable")
+async def admin_antivirus_enable(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        status = antivirus.set_clamav_enabled(True)
+        if status.get("running"):
+            request.session["av_ok"] = "ClamAV is enabled and running"
+        else:
+            request.session["av_error"] = "ClamAV enable finished but the daemon is still stopped"
+    except Exception as exc:
+        request.session["av_error"] = str(exc)
+    return RedirectResponse("/admin/antivirus", status_code=303)
+
+
+@app.post("/admin/antivirus/disable")
+async def admin_antivirus_disable(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        antivirus.set_clamav_enabled(False)
+        request.session["av_ok"] = "ClamAV is disabled"
+    except Exception as exc:
+        request.session["av_error"] = str(exc)
+    return RedirectResponse("/admin/antivirus", status_code=303)
+
+
+@app.post("/admin/antivirus/schedule")
+async def admin_antivirus_schedule(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    form = await request.form()
+    payload = antivirus.schedule_from_form({str(k): str(v) for k, v in form.items()})
+    try:
+        result = antivirus.update_schedule(payload["quick"], payload["full"])
+        if result.get("ok"):
+            request.session["av_ok"] = "Scan schedule saved"
+        else:
+            request.session["av_error"] = result.get("error") or "Could not apply schedule"
+    except Exception as exc:
+        request.session["av_error"] = str(exc)
+    return RedirectResponse("/admin/antivirus", status_code=303)
+
+
+@app.post("/admin/antivirus/start-scan")
+async def admin_antivirus_start_scan(request: Request, scan_type: str = Form("quick")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    result = antivirus.start_scan(scan_type=scan_type)
+    request.session["av_ok"] = f"Scan finished: {result['scan_id']}"
+    return RedirectResponse("/admin/antivirus", status_code=303)
+
+
+@app.get("/admin/antivirus/scan/{scan_id}", response_class=HTMLResponse)
+async def admin_antivirus_scan_detail(request: Request, scan_id: str):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    details = antivirus.get_scan_details(scan_id)
+    if not details:
+        request.session["av_error"] = "Scan not found"
+        return RedirectResponse("/admin/antivirus", status_code=303)
+    infected = details.get("infected") or []
+    return templates.TemplateResponse(
+        "admin/antivirus_scan.html",
+        ctx(request, details=details, infected=infected),
+    )
+
+
+@app.post("/admin/antivirus/quarantine/delete")
+async def admin_antivirus_delete_quarantine(request: Request, filename: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    result = antivirus.delete_quarantined_file(filename)
+    if result.get("error"):
+        request.session["av_error"] = result["error"]
+    else:
+        request.session["av_ok"] = f"Deleted: {filename}"
+    return RedirectResponse("/admin/antivirus", status_code=303)
+
+
+# ── Email Spam Filter routes ───────────────────────────────────────────────
+
+
+@app.get("/admin/spam", response_class=HTMLResponse)
+async def admin_spam(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    spam_status = spam.get_rspamd_status()
+    settings = spam.get_spam_settings()
+    whitelist = spam.get_whitelist()
+    stats = spam.get_spam_stats()
+    spam_log = spam.get_spam_log(limit=100)
+    return templates.TemplateResponse(
+        "admin/spam.html",
+        ctx(
+            request,
+            spam_status=spam_status,
+            settings=settings,
+            whitelist=whitelist,
+            stats=stats,
+            spam_log=spam_log,
+            ok=request.session.pop("spam_ok", None),
+            error=request.session.pop("spam_error", None),
+        ),
+    )
+
+
+@app.post("/admin/spam/settings")
+async def admin_spam_settings(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    form_data = await request.form()
+    settings = {
+        "enable_spam_filtering": "enable_spam_filtering" in form_data,
+        "spam_threshold": float(form_data.get("spam_threshold", 6.0)),
+        "greylist_enabled": "greylist_enabled" in form_data,
+        "dkim_verification": "dkim_verification" in form_data,
+        "spf_check": "spf_check" in form_data,
+    }
+    result = spam.update_spam_settings(settings)
+    if result.get("error"):
+        request.session["spam_error"] = result["error"]
+    else:
+        request.session["spam_ok"] = "Spam filter settings updated"
+    return RedirectResponse("/admin/spam", status_code=303)
+
+
+@app.post("/admin/spam/whitelist/add")
+async def admin_spam_whitelist_add(request: Request, email: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    email = email.strip().lower()
+    result = spam.add_to_whitelist(email)
+    request.session["spam_ok"] = f"Added to whitelist: {email}"
+    return RedirectResponse("/admin/spam", status_code=303)
+
+
+@app.post("/admin/spam/whitelist/remove")
+async def admin_spam_whitelist_remove(request: Request, email: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    email = email.strip().lower()
+    result = spam.remove_from_whitelist(email)
+    request.session["spam_ok"] = f"Removed from whitelist: {email}"
+    return RedirectResponse("/admin/spam", status_code=303)
+
+
 # ── Hosting user routes (/u) ───────────────────────────────────────────
 
 
@@ -2051,6 +2238,145 @@ async def user_site_version_change(
     )
 
 
+@app.get("/u/sites/{site_id}/logs", response_class=HTMLResponse)
+async def user_site_logs(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    site = sites.site_owned_by(site_id, username)
+    if not site:
+        return RedirectResponse("/u/sites", status_code=303)
+    error = None
+    logs_data = {}
+    try:
+        logs_data = site_logs.get_site_logs(site_id, username, tail=500)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    return templates.TemplateResponse(
+        "user/site_logs.html",
+        ctx(
+            request,
+            site=site,
+            logs_data=logs_data,
+            error=error,
+        ),
+    )
+
+
+@app.post("/u/sites/{site_id}/restart")
+async def user_site_restart(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = site_logs.restart_site_container(site_id, username)
+        request.session["u_site_ok"] = result.get("message")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/rebuild")
+async def user_site_rebuild(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = site_logs.rebuild_site_container(site_id, username)
+        request.session["u_site_ok"] = result.get("message")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/wp/cache-flush")
+async def user_wp_cache_flush(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = wp_actions.wp_cache_flush(site_id, username)
+        if result["ok"]:
+            request.session["u_site_ok"] = result.get("message", "Done")
+        else:
+            request.session["u_site_error"] = result.get("error")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/wp/plugin-update")
+async def user_wp_plugin_update(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = wp_actions.wp_plugin_update_all(site_id, username)
+        if result["ok"]:
+            request.session["u_site_ok"] = result.get("message", "Plugins updated")
+        else:
+            request.session["u_site_error"] = result.get("error")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/wp/theme-update")
+async def user_wp_theme_update(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = wp_actions.wp_theme_update_all(site_id, username)
+        if result["ok"]:
+            request.session["u_site_ok"] = result.get("message", "Themes updated")
+        else:
+            request.session["u_site_error"] = result.get("error")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/wp/core-update")
+async def user_wp_core_update(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = wp_actions.wp_core_update(site_id, username)
+        if result["ok"]:
+            request.session["u_site_ok"] = result.get("message", "WordPress core updated")
+        else:
+            request.session["u_site_error"] = result.get("error")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/wp/db-optimize")
+async def user_wp_db_optimize(request: Request, site_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = wp_actions.wp_db_optimize(site_id, username)
+        if result["ok"]:
+            request.session["u_site_ok"] = result.get("message", "Database optimized")
+        else:
+            request.session["u_site_error"] = result.get("error")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
 @app.post("/u/sites/{site_id}/delete")
 async def user_sites_delete(
     request: Request,
@@ -2285,6 +2611,55 @@ async def user_mail_webmail_sso(request: Request, email: str = Form(...)):
             ok=None,
             dkim_result=None,
         ),
+    )
+
+
+@app.get("/u/account", response_class=HTMLResponse)
+async def user_account(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    user = current_user(request)
+    return templates.TemplateResponse(
+        "user/account.html",
+        ctx(request, user=user, error=None, ok=None),
+    )
+
+
+@app.post("/u/account")
+async def user_account_save(
+    request: Request,
+    current_password: str = Form(""),
+    new_password: str = Form(""),
+    confirm_password: str = Form(""),
+):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    error = ok = None
+    try:
+        if new_password or confirm_password:
+            if new_password != confirm_password:
+                raise ValueError("New passwords do not match")
+            if len(new_password) < 8:
+                raise ValueError("Password must be at least 8 characters")
+            if not current_password:
+                raise ValueError("Current password required to set a new password")
+            # Verify current password
+            user_meta = users.get_hosting_user(username)
+            if not user_meta:
+                raise ValueError("User not found")
+            if not users.verify_panel_password(user_meta, current_password):
+                raise ValueError("Current password is incorrect")
+            users.set_panel_password(username, new_password)
+            ok = "Password updated successfully"
+    except Exception as e:
+        error = str(e)
+    user = current_user(request)
+    return templates.TemplateResponse(
+        "user/account.html",
+        ctx(request, user=user, error=error, ok=ok),
     )
 
 
@@ -3199,6 +3574,94 @@ async def user_databases_page(request: Request):
     )
 
 
+@app.get("/u/backups", response_class=HTMLResponse)
+async def user_backups_page(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    flash_ok = request.session.pop("u_backups_ok", None)
+    flash_error = request.session.pop("u_backups_error", None)
+    return templates.TemplateResponse(
+        "user/backups.html",
+        ctx(
+            request,
+            site_list=sites.list_sites_for_user(username),
+            backup_list=site_backups.list_backups(username),
+            keep_per_site=site_backups.DEFAULT_KEEP_PER_SITE,
+            ok=flash_ok,
+            error=flash_error,
+        ),
+    )
+
+
+@app.post("/u/backups/create")
+async def user_backups_create(request: Request, site_id: str = Form(...)):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = site_backups.create_backup(username, site_id.strip())
+        request.session["u_backups_ok"] = (
+            f"Backup created for {result.get('domain')}: {result.get('name')}"
+            + (" (includes database)" if result.get("has_database") else "")
+        )
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = str(exc)
+    return RedirectResponse("/u/backups", status_code=303)
+
+
+@app.get("/u/backups/download/{name}")
+async def user_backups_download(request: Request, name: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        path = site_backups.get_backup_file(username, name)
+    except (ValueError, FileNotFoundError) as exc:
+        request.session["u_backups_error"] = str(exc)
+        return RedirectResponse("/u/backups", status_code=303)
+    return FileResponse(
+        path,
+        filename=path.name,
+        media_type="application/gzip",
+    )
+
+
+@app.post("/u/backups/restore")
+async def user_backups_restore(request: Request, name: str = Form(...)):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        result = site_backups.restore_backup(username, name.strip())
+        request.session["u_backups_ok"] = (
+            f"Restored {result.get('domain')}"
+            + (" including database" if result.get("database_restored") else "")
+            + ". The site container was restarted."
+        )
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = str(exc)
+    return RedirectResponse("/u/backups", status_code=303)
+
+
+@app.post("/u/backups/delete")
+async def user_backups_delete(request: Request, name: str = Form(...)):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    try:
+        site_backups.delete_backup(username, name.strip())
+        request.session["u_backups_ok"] = f"Deleted {name.strip()}"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = str(exc)
+    return RedirectResponse("/u/backups", status_code=303)
+
+
 @app.post("/u/databases/{db_id}/adminer", response_class=HTMLResponse)
 async def user_databases_adminer(request: Request, db_id: str):
     gate = require_hosting_user(request)
@@ -3222,6 +3685,45 @@ async def user_databases_adminer(request: Request, db_id: str):
 @app.get("/health")
 async def health():
     return {"status": "ok", "features": load_features()}
+
+
+@app.post("/webhook/git/{site_id}")
+async def git_webhook(request: Request, site_id: str):
+    """GitHub/GitLab webhook for auto-deploy on push."""
+    try:
+        # Get the hosted site by ID (public, no auth required for webhook)
+        site = sites.get_site(site_id)
+        if not site:
+            return {"ok": False, "error": "Site not found"}, 404
+
+        username = site.get("username")
+        body = await request.body()
+        headers = request.headers
+
+        # Detect platform
+        is_github = "x-github-event" in headers
+        is_gitlab = "x-gitlab-token" in headers
+
+        if not is_github and not is_gitlab:
+            return {"ok": False, "error": "Unsupported webhook"}, 400
+
+        payload = json.loads(body)
+
+        # Extract repo URL and branch
+        if is_github:
+            repo_url = payload.get("repository", {}).get("clone_url", "")
+            branch = payload.get("ref", "refs/heads/main").split("/")[-1]
+        else:  # GitLab
+            repo_url = payload.get("repository", {}).get("git_http_url", "")
+            branch = payload.get("ref", "main")
+
+        if not repo_url:
+            return {"ok": False, "error": "No repo URL in webhook"}, 400
+
+        result = git_deploy.deploy_from_git_webhook(site_id, username, repo_url, branch)
+        return {"ok": result.get("ok"), "message": result.get("message")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[-200:]}, 500
 
 
 def _deploy(

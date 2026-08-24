@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}My backups — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>My backups</h1>
+  <p class="muted">Download or restore a site’s files and linked database. Archives live under your home <code>backups/</code> folder (counts toward disk quota). Build caches like <code>node_modules</code> are skipped and rebuild on next start.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+
+{% if features.web %}
+<section class="card-form">
+  <h2>Create backup</h2>
+  {% if not site_list %}
+  <p class="alert info">Deploy a site first. <a href="/u/sites">Open My sites</a>.</p>
+  {% else %}
+  <form method="post" action="/u/backups/create" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Site
+      <select name="site_id" required>
+        {% for s in site_list %}
+        <option value="{{ s.id }}">{{ s.domain }} ({{ s.stack }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Create backup</button>
+  </form>
+  <p class="muted tiny" style="margin-top:0.5rem">Keeps the last {{ keep_per_site }} backups per site.</p>
+  {% endif %}
+</section>
+
+<section class="ops-section" style="margin-top:1.5rem">
+  <h2>Archives</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Created</th>
+          <th>Site</th>
+          <th>Database</th>
+          <th>Size</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for b in backup_list %}
+        <tr>
+          <td>{{ b.created_at }}</td>
+          <td>{{ b.domain or b.site_id }}</td>
+          <td>{% if b.has_database %}{{ b.db_engine or 'yes' }}{% else %}—{% endif %}</td>
+          <td>{% if b.size %}{{ (b.size / 1048576)|round(1) }} MB{% else %}—{% endif %}</td>
+          <td class="row-actions">
+            <a href="/u/backups/download/{{ b.name }}">Download</a>
+            <form method="post" action="/u/backups/restore" style="display:inline" onsubmit="return confirm('Restore this backup over the live site files{% if b.has_database %} and database{% endif %}? This cannot be undone.');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="name" value="{{ b.name }}">
+              <button type="submit">Restore</button>
+            </form>
+            <form method="post" action="/u/backups/delete" style="display:inline" onsubmit="return confirm('Delete this backup archive?');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="name" value="{{ b.name }}">
+              <button type="submit" class="danger">Delete</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="muted">No backups yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% else %}
+<p class="alert info">Web hosting is not enabled on this server.</p>
+{% endif %}
+{% endblock %}

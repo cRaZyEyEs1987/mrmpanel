@@ -369,8 +369,24 @@ def _run_container(
             return None
 
     opener = urllib.request.build_opener(_NoRedirect)
+    # Node/Next/Laravel often need minutes for npm/composer install + build before
+    # the process listens. Keep waiting through Traefik 502/503/504 gateway errors.
+    gateway_busy = {502, 503, 504}
     code = None
-    for attempt in range(30):
+    last_note = ""
+    # ~4 minutes (80 × 3s) — long enough for a cold Next.js install+build on small VPS
+    for attempt in range(80):
+        container.reload()
+        if container.status not in {"running", "created"}:
+            logs = ""
+            try:
+                logs = container.logs(tail=60).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"Container {cname} stopped during startup ({container.status}). "
+                f"Logs:\n{logs[-2500:]}"
+            )
         req = urllib.request.Request(
             "http://127.0.0.1/",
             headers={"Host": domain},
@@ -382,22 +398,45 @@ def _run_container(
                 break
         except urllib.error.HTTPError as e:
             code = e.code
-            # 3xx means Traefik matched a router (do not follow — public DNS may 404)
-            if e.code != 404:
-                break
-            time.sleep(1)
+            # 3xx = Traefik matched a router (do not follow — public DNS may 404)
+            if e.code in gateway_busy or e.code == 404:
+                if attempt % 10 == 0:
+                    p(
+                        f"App not ready yet (HTTP {e.code}) — waiting for install/build…",
+                        min(90 + attempt // 10, 96),
+                    )
+                time.sleep(3)
+                continue
+            break
         except Exception as e:
-            if attempt == 29:
-                p(f"Local check skipped: {e}", 95)
-            time.sleep(1)
+            last_note = str(e)
+            if attempt % 10 == 0:
+                p(f"Waiting for route… ({e})", min(90 + attempt // 10, 96))
+            time.sleep(3)
+            continue
     if code is not None:
         p(f"Local check Host={domain} → HTTP {code}", 95)
-        if code == 404:
+        if code in gateway_busy:
+            logs = ""
+            try:
+                logs = container.logs(tail=40).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            p(
+                "Site is still returning Bad Gateway after the wait — the container "
+                "may still be installing/building, or the app failed. Check site logs.",
+                95,
+            )
+            if logs.strip():
+                p(f"Recent container logs:\n{logs[-1500:]}", 96)
+        elif code == 404:
             p(
                 "Traefik still 404 after wait — check: docker logs (traefik) for Docker API errors, "
                 "and /etc/docker/daemon.json min-api-version=1.24",
                 95,
             )
+    elif last_note:
+        p(f"Local check skipped: {last_note}", 95)
 
     return container, cname, image
 
@@ -496,7 +535,7 @@ def deploy_site(
         domain_dir,
         stack,
         substitutions=starter_substitutions(
-            stack, version=chosen, app_version=chosen_app
+            stack, version=chosen, app_version=chosen_app, domain=domain
         ),
     )
 
@@ -1142,6 +1181,26 @@ def _wordpress_auto_install(
     _wp(site_cli, "option", "update", "home", url)
     _wp(site_cli, "option", "update", "siteurl", url)
     p("WordPress installed (admin account created)", 97)
+
+    p("Activating mrmpanel Clean theme…", 98)
+    _wp(site_cli, "theme", "activate", "mrmpanel-clean")
+    p("Theme activated", 99)
+
+    p("Creating welcome post…", 99)
+    welcome_content = (
+        "<h2>Welcome to your mrmpanel-hosted WordPress site!</h2>\n"
+        "<p>This site is powered by <strong>mrmpanel</strong> — a modern hosting control panel "
+        "with automatic backups, git deployment, and one-click app setup.</p>\n"
+        "<h3>Quick links:</h3>\n"
+        "<ul>\n"
+        "<li>📚 <a href=\"https://hostingandstuff.online/\">Learn more about mrmpanel</a></li>\n"
+        "<li>⚙️ Access your <a href=\"/wp-admin/\">WordPress admin</a></li>\n"
+        "<li>💾 Set up <a href=\"https://hostingandstuff.online/docs#backups\">automated backups</a></li>\n"
+        "</ul>\n"
+        "<p><em>Edit this post or delete it to get started with your content.</em></p>"
+    )
+    _wp(site_cli, "post", "update", "1", f"--post_content={welcome_content}", "--post_title=Welcome to your site")
+    p("Welcome post created", 99)
 
 
 def change_site_version(site_id: str, version: str) -> dict[str, Any]:

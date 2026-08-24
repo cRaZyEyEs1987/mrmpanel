@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}Antivirus — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Antivirus</h1>
+  <p class="muted">ClamAV scans this server’s home directories, web roots, and temp folders. Infected files can be moved to quarantine.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+
+<section class="ops-section">
+  <h2>Engine</h2>
+  <div class="ops-grid">
+    <article class="ops-card">
+      <div class="ops-card-head">
+        <div>
+          <h3>ClamAV</h3>
+          <p class="muted">
+            {% if av_status.database_updater %}{{ av_status.database_updater }}{% else %}virus database updater not found{% endif %}
+            {% if av_status.unit %} · {{ av_status.unit }}{% endif %}
+          </p>
+        </div>
+        <span class="pill {% if av_status.running %}ok{% else %}bad{% endif %}">
+          {% if av_status.running %}Active{% else %}Inactive{% endif %}
+        </span>
+      </div>
+      <div class="svc-actions">
+        {% if av_status.running %}
+        <form method="post" action="/admin/antivirus/disable"
+              onsubmit="return confirm('Disable ClamAV? Scheduled and on-demand scans will stop until you enable it again.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn-muted">Disable</button>
+        </form>
+        {% else %}
+        <form method="post" action="/admin/antivirus/enable">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">Enable</button>
+        </form>
+        {% endif %}
+      </div>
+      {% if not av_status.installed %}
+      <p class="muted tiny">Not installed yet. Enable installs ClamAV and starts it.</p>
+      {% elif not av_status.running %}
+      <p class="muted tiny">Installed but stopped. Enable starts the daemon and turns it on at boot.</p>
+      {% endif %}
+    </article>
+    <article class="ops-card">
+      <div class="ops-card-head">
+        <div>
+          <h3>Schedule</h3>
+          <p class="muted">Runs only while ClamAV is enabled. Disable stops the timers.</p>
+        </div>
+        <span class="pill {% if av_status.schedule.active %}ok{% else %}warn{% endif %}">
+          {% if av_status.schedule.active %}On{% else %}Off{% endif %}
+        </span>
+      </div>
+      <form method="post" action="/admin/antivirus/schedule" class="grid-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Quick scan
+          <select name="quick_frequency">
+            <option value="daily" {% if av_status.schedule.quick_job.frequency == 'daily' %}selected{% endif %}>Daily</option>
+            <option value="weekly" {% if av_status.schedule.quick_job.frequency == 'weekly' %}selected{% endif %}>Weekly</option>
+            <option value="off" {% if av_status.schedule.quick_job.frequency == 'off' %}selected{% endif %}>Off</option>
+          </select>
+        </label>
+        <label>Quick weekday
+          <select name="quick_weekday">
+            {% for day in av_status.schedule.weekdays %}
+            <option value="{{ day.id }}" {% if av_status.schedule.quick_job.weekday == day.id %}selected{% endif %}>{{ day.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Quick time
+          <input type="time" name="quick_time" value="{{ '%02d:%02d'|format(av_status.schedule.quick_job.hour, av_status.schedule.quick_job.minute) }}">
+        </label>
+        <label>Full scan
+          <select name="full_frequency">
+            <option value="weekly" {% if av_status.schedule.full_job.frequency == 'weekly' %}selected{% endif %}>Weekly</option>
+            <option value="daily" {% if av_status.schedule.full_job.frequency == 'daily' %}selected{% endif %}>Daily</option>
+            <option value="off" {% if av_status.schedule.full_job.frequency == 'off' %}selected{% endif %}>Off</option>
+          </select>
+        </label>
+        <label>Full weekday
+          <select name="full_weekday">
+            {% for day in av_status.schedule.weekdays %}
+            <option value="{{ day.id }}" {% if av_status.schedule.full_job.weekday == day.id %}selected{% endif %}>{{ day.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Full time
+          <input type="time" name="full_time" value="{{ '%02d:%02d'|format(av_status.schedule.full_job.hour, av_status.schedule.full_job.minute) }}">
+        </label>
+        <button type="submit">Save schedule</button>
+      </form>
+      <p class="muted tiny" style="margin-top:0.75rem">
+        Default is daily quick at 03:00 and a full scan Sunday at 03:30.
+        Weekday is used only for weekly scans.
+        {% if not av_status.running %} Timers stay off until ClamAV is enabled.{% endif %}
+      </p>
+    </article>
+  </div>
+</section>
+
+<section class="card-form">
+  <h2>Start a scan</h2>
+  <p class="muted">Quick scan covers common locations. Full scan walks every user home directory and can take several minutes.</p>
+  <form method="post" action="/admin/antivirus/start-scan" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Scan type
+      <select name="scan_type">
+        <option value="quick">Quick — /home, /var/www, /tmp</option>
+        <option value="full">Full — all of /home</option>
+      </select>
+    </label>
+    <button type="submit">Start scan</button>
+  </form>
+</section>
+
+<section class="ops-section">
+  <h2>Scan history</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Scan</th>
+          <th>When</th>
+          <th>Type</th>
+          <th>Infected</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for scan in scans %}
+        <tr>
+          <td><code>{{ scan.scan_id }}</code></td>
+          <td>{{ scan.timestamp }}</td>
+          <td>{{ scan.scan_type }}{% if scan.scheduled %} <span class="muted tiny">scheduled</span>{% endif %}</td>
+          <td>
+            {% if scan.infected %}
+            <span class="pill bad">{{ scan.infected }}</span>
+            {% else %}
+            <span class="pill ok">0</span>
+            {% endif %}
+          </td>
+          <td class="row-actions">
+            <a href="/admin/antivirus/scan/{{ scan.scan_id }}">View</a>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="muted">No scans yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="ops-section">
+  <h2>Quarantine</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>File</th>
+          <th>Size</th>
+          <th>Quarantined</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for file in quarantine %}
+        <tr>
+          <td>{{ file.name }}</td>
+          <td>{% if file.size %}{{ (file.size / 1024)|round(1) }} KB{% else %}—{% endif %}</td>
+          <td>{{ file.quarantined_at }}</td>
+          <td class="row-actions">
+            <form method="post" action="/admin/antivirus/quarantine/delete"
+                  onsubmit="return confirm('Permanently delete {{ file.name }}?');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="filename" value="{{ file.name }}">
+              <button type="submit" class="danger">Delete</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="muted">No quarantined files.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

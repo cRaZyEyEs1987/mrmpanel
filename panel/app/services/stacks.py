@@ -101,11 +101,14 @@ def starter_substitutions(
     *,
     version: str | None = None,
     app_version: str | None = None,
+    domain: str | None = None,
 ) -> dict[str, str]:
     """Build ``{placeholder: value}`` map for starter file content."""
+    host = str(domain or "").strip().lower().rstrip(".")
     subs: dict[str, str] = {
         "version": str(version or default_version(stack) or ""),
         "app": str(app_version or default_app_version(stack) or ""),
+        "domain": host or "example.com",
     }
     entry = app_version_entry(stack, app_version or default_app_version(stack))
     if entry:
