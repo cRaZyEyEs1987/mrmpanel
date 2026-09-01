@@ -1,6 +1,6 @@
 {# Requires: record_domain, dns_record_rows, dns_records_source, dns_records_error,
    domain_list, records_action_base (e.g. /domains or /u/domains), selected_user optional #}
-<section class="card-form dns-records">
+<section class="card-form dns-records" id="dns-records">
   <div class="records-head">
     <div>
       <h2>DNS records</h2>
@@ -31,6 +31,7 @@
   </p>
   {% else %}
   <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records" class="grid-form dns-add-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <h3>Add record</h3>
     <label>Name
       <input name="name" placeholder="@ or www" autocomplete="off">
@@ -68,6 +69,7 @@
           <span class="pill" title="{{ record.lock_reason }}">locked</span>
           {% else %}
           <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records/update" class="dns-edit-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="name" value="{{ record.name }}">
             <input type="hidden" name="rtype" value="{{ record.type }}">
             <input type="hidden" name="old_value" value="{{ record.value }}">
@@ -82,7 +84,8 @@
           <span class="muted tiny" title="{{ record.lock_reason }}">panel only</span>
           {% else %}
           <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records/delete"
-                onsubmit="return confirm('Delete this {{ record.type }} record?')">
+                class="dns-delete-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="name" value="{{ record.name }}">
             <input type="hidden" name="rtype" value="{{ record.type }}">
             <input type="hidden" name="value" value="{{ record.value }}">

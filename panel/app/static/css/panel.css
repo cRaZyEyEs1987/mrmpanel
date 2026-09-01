@@ -178,6 +178,7 @@ code, .code, pre { font-family: var(--mono); font-size: 0.85rem; }
   padding: 1.25rem;
   margin-bottom: 1.5rem;
 }
+.card-form.dns-records { scroll-margin-top: 1.5rem; }
 .card-form h2 { margin: 0 0 1rem; font-size: 1.05rem; }
 .grid-form {
   display: grid;

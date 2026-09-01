@@ -12,7 +12,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 > an SMTP smarthost; verify backups with a restore soak before you rely on them.
 > Use at your own risk — there is no warranty.
 
-**Current release:** 0.3.7  
+**Current release:** 0.3.12  
 **Docs / install guides (human-readable):** https://hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
 **Safety rollback (last 0.1.x):** tag [`v0.1.45`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.45)

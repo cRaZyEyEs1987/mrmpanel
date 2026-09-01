@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -785,12 +785,38 @@ def _admin_domain_allowed(request: Request, domain_name: str) -> str:
     return name
 
 
-def _domains_record_redirect(request: Request, domain: str, *, ok: str = "", error: str = ""):
+def _wants_json_response(request: Request) -> bool:
+    accept = (request.headers.get("accept") or "").lower()
+    return "application/json" in accept
+
+
+def _dns_record_action_response(
+    request: Request,
+    domain: str,
+    *,
+    ok: str = "",
+    error: str = "",
+    admin: bool = True,
+):
+    if _wants_json_response(request):
+        if error:
+            return JSONResponse({"ok": False, "error": error}, status_code=400)
+        return JSONResponse({"ok": True, "message": ok})
+    if admin:
+        if ok:
+            request.session["domains_ok"] = ok
+        if error:
+            request.session["domains_error"] = error
+        return RedirectResponse(f"/domains?domain={domain}#dns-records", status_code=303)
     if ok:
-        request.session["domains_ok"] = ok
+        request.session["u_domains_ok"] = ok
     if error:
-        request.session["domains_error"] = error
-    return RedirectResponse(f"/domains?domain={domain}", status_code=303)
+        request.session["u_domains_error"] = error
+    return RedirectResponse(f"/u/domains?domain={domain}#dns-records", status_code=303)
+
+
+def _domains_record_redirect(request: Request, domain: str, *, ok: str = "", error: str = ""):
+    return _dns_record_action_response(request, domain, ok=ok, error=error, admin=True)
 
 
 @app.post("/domains/{domain_name}/records")
@@ -1924,11 +1950,7 @@ def _user_domain_allowed(username: str, domain_name: str) -> str:
 
 
 def _u_domains_record_redirect(request: Request, domain: str, *, ok: str = "", error: str = ""):
-    if ok:
-        request.session["u_domains_ok"] = ok
-    if error:
-        request.session["u_domains_error"] = error
-    return RedirectResponse(f"/u/domains?domain={domain}", status_code=303)
+    return _dns_record_action_response(request, domain, ok=ok, error=error, admin=False)
 
 
 @app.post("/u/domains/{domain_name}/records")

@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.3.7"
+MRMPANEL_VERSION="0.3.12"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1038,6 +1038,9 @@ open_firewall_ports() {
 
 install_systemd_unit() {
   install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel.service" /etc/systemd/system/mrmpanel.service
+  install -m 0755 "${INSTALL_ROOT}/panel/mrmpanel-healthcheck.sh" /usr/local/bin/mrmpanel-healthcheck
+  install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-healthcheck.service" /etc/systemd/system/mrmpanel-healthcheck.service
+  install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-healthcheck.timer" /etc/systemd/system/mrmpanel-healthcheck.timer
   mkdir -p /etc/mrmpanel
   # Keep the existing key on upgrades so logged-in sessions survive
   if ! grep -q '^MRMPANEL_SECRET=' /etc/mrmpanel/panel.env 2>/dev/null; then
@@ -1046,6 +1049,8 @@ install_systemd_unit() {
   chmod 600 /etc/mrmpanel/panel.env
   systemctl daemon-reload
   systemctl enable mrmpanel.service >/dev/null 2>&1 || true
+  systemctl enable mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
+  systemctl restart mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   # restart, not "enable --now": an upgrade must pick up the new panel code
   systemctl restart mrmpanel.service
   log "Panel service started (http://0.0.0.0:8080)"
