@@ -172,6 +172,19 @@ def mirror_url() -> str:
 GITHUB_REPO = "cRaZyEyEs1987/mrmpanel"
 
 
+def installer_script_url() -> str:
+    """URL of the bootstrap install.sh executed for in-panel upgrades.
+
+    Defaults to the canonical copy in the GitHub repo — the mirror site's
+    static copy no longer needs to be kept in sync for upgrades to work.
+    MRMPANEL_INSTALLER_URL overrides fully (custom mirrors/forks).
+    """
+    override = os.environ.get("MRMPANEL_INSTALLER_URL", "").strip()
+    if override:
+        return override
+    return f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/install.sh"
+
+
 def _fetch_github_version() -> str | None:
     """Latest version from GitHub releases (falling back to tags).
 
@@ -386,7 +399,7 @@ def run_panel_upgrade(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
         f"export MRMPANEL_ADMIN_PASSWORD=\"$(tr -d '\\n' < {shlex.quote(str(secrets))})\"\n"
         "unset MRMPANEL_VERSION\n"
         "sleep 2\n"
-        f'curl -fsSL "$MRMPANEL_MIRROR/install.sh" | bash -s -- {flag_str}\n'
+        f'curl -fsSL {shlex.quote(installer_script_url())} | bash -s -- {flag_str}\n'
         "echo \"=== upgrade finished $(date -u +%Y-%m-%dT%H:%M:%SZ) ===\"\n"
     )
     script.chmod(0o700)
