@@ -6,15 +6,21 @@ databases, DNS, SSL, and webmail from one admin UI.
 One host Docker engine, Traefik reverse proxy, one container per site hostname,
 optional shared mail/SQL/DNS. No Docker-in-Docker.
 
+> **Status: public beta.** mrmpanel works and is security-hardened, but it
+> is still early software — expect rough edges, test it on non-production
+> servers first, and please report what breaks. Try it, break it, tell us
+> what to fix.
+>
 > **Scope.** mrmpanel is a **single-host** Docker control panel for small
 > self-hosted / lab / few-client setups. It is not a cluster product and not a
 > WHMCS/billing suite. Mail delivery depends on your IP, PTR, and (recommended)
 > an SMTP smarthost; verify backups with a restore soak before you rely on them.
 > Use at your own risk — there is no warranty.
 
-**Current release:** 0.3.12  
+**Current release:** 0.4.0  
 **Docs / install guides (human-readable):** https://hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
+**0.4.0 highlights:** dependency refresh with zero known CVEs (pip-audit in CI), brute-force login throttling, databases bound to localhost by default, git-deploy webhook hardening, python3.12 on EL9, GitHub-release-based installs/upgrades, pytest + GitHub Actions CI  
 **Safety rollback (last 0.1.x):** tag [`v0.1.45`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.45)
 
 Compare panels, VPS picks, and mail caveats on the public site:
