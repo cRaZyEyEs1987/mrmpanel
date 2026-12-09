@@ -66,12 +66,15 @@ Features are stored in `/var/lib/mrmpanel/features.json`.
 
 ## Upgrades
 
-Install **latest** from the mirror (default). To pin an exact release for a
-reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.6`) before running
-`install.sh`.
+Releases install straight from GitHub tags — the default is the newest
+release. To pin an exact release for a reproducible box, set
+`MRMPANEL_VERSION` (e.g. `0.3.12`) before running `install.sh`; use
+`MRMPANEL_VERSION=main` for the development branch.
 
 - **Before any `--force` upgrade:** `sudo mrmpanel-backup`
-- **Rollback on the same server:** `sudo mrmpanel-restore /var/backups/mrmpanel/….tar.gz`
+- **Rollback on the same server:** `sudo mrmpanel-restore /var/backups/mrmpanel/….tar.gz`,
+  then re-run the installer pinned to the previous release
+  (`MRMPANEL_VERSION=0.3.12 … --force`)
 - Details: [Backup & restore](docs/backup-restore.md)
 
 ## What you get
@@ -142,13 +145,15 @@ registrar.
 - [Webmail](docs/webmail.md)
 - [Backup & restore](docs/backup-restore.md)
 
-## Publishing updates (build / mirror host)
+## Publishing updates
 
 ```bash
 bash scripts/publish-release.sh
 ```
 
-Publishes to `/var/www/mrmpanel-dist` for `mrmpanel.hostingandstuff.online`.
+Runs the tests, tags the release (`v<MRMPANEL_VERSION>`) and pushes — GitHub
+is the distribution source, so that is the whole publish step. Create the
+release notes entry on GitHub afterwards.
 
 On an installed server, re-run the install script with `--force` (and the same
 features) to upgrade.

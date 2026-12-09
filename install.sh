@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# mrmpanel bootstrap installer — single-file entrypoint
-# Downloads the full package from the release mirror, then runs the real installer.
+# mrmpanel bootstrap installer — downloads a release tarball from GitHub and
+# runs the real installer (scripts/install-full.sh) from that source tree.
 #
 # Usage:
-#   sudo bash -c "$(curl -fsSL https://mrmpanel.hostingandstuff.online/install.sh)" -- --all
 #   curl -fsSL https://mrmpanel.hostingandstuff.online/install.sh | sudo bash -s -- --all
 #   sudo bash install.sh --web --mariadb
 #
+# Version selection:
+#   default                 newest GitHub release tag (reproducible)
+#   MRMPANEL_VERSION=0.3.12 pin an exact release (also for rollback: re-run with --force)
+#   MRMPANEL_VERSION=main   bleeding-edge development branch
+#   MRMPANEL_ARCHIVE_URL    fully custom tarball URL (development/mirrors)
 set -euo pipefail
 
-MRMPANEL_MIRROR="${MRMPANEL_MIRROR:-https://mrmpanel.hostingandstuff.online}"
+GITHUB_REPO="${MRMPANEL_GITHUB_REPO:-cRaZyEyEs1987/mrmpanel}"
 MRMPANEL_VERSION="${MRMPANEL_VERSION:-latest}"
-# Must not match mrmpanel-* — find uses that pattern for the extracted package dir
 WORKDIR="${TMPDIR:-/tmp}/mrm-bootstrap-$$"
 
 RED='\033[0;31m'
@@ -26,9 +29,8 @@ die()  { err "$*"; exit 1; }
 cleanup() { rm -rf "$WORKDIR" 2>/dev/null || true; }
 trap cleanup EXIT
 
-[[ $(id -u) -eq 0 ]] || die "Run as root: curl -fsSL ${MRMPANEL_MIRROR}/install.sh | sudo bash -s -- --all"
+[[ $(id -u) -eq 0 ]] || die "Run as root: curl -fsSL https://mrmpanel.hostingandstuff.online/install.sh | sudo bash -s -- --all"
 
-# Need curl or wget
 if command -v curl >/dev/null 2>&1; then
   fetch() { curl -fsSL --connect-timeout 30 --retry 3 -o "$2" "$1"; }
 elif command -v wget >/dev/null 2>&1; then
@@ -37,15 +39,12 @@ else
   die "Need curl or wget to download the package"
 fi
 
-# Install missing extract tools via the distro package manager.
-# </dev/null on pkg mgrs so they do not consume stdin when invoked via: curl | bash
+# Minimal server images sometimes lack tar/gzip.
 ensure_extract_tools() {
   local need=()
   command -v tar >/dev/null 2>&1 || need+=(tar)
   command -v gzip >/dev/null 2>&1 || need+=(gzip)
-  if [[ ${#need[@]} -eq 0 ]]; then
-    return 0
-  fi
+  [[ ${#need[@]} -eq 0 ]] && return 0
 
   [[ -f /etc/os-release ]] || die "Cannot detect OS to install: ${need[*]}"
   # shellcheck source=/dev/null
@@ -76,50 +75,70 @@ ensure_extract_tools() {
   command -v tar >/dev/null 2>&1 || die "tar still missing after package install"
 }
 
-# Ensure tar/gzip exist before download/extract (minimal Alma images often lack tar)
+resolve_latest_tag() {
+  # Follows the releases/latest redirect: no API rate limit, works everywhere.
+  local loc
+  loc="$(curl -fsSI -o /dev/null -w '%{redirect_url}' --connect-timeout 15 \
+    "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null || true)"
+  if [[ "$loc" =~ /tag/(v?[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
 ensure_extract_tools
 
-TARBALL_URL="${MRMPANEL_MIRROR}/releases/mrmpanel-${MRMPANEL_VERSION}.tar.gz"
-CHECKSUM_URL="${MRMPANEL_MIRROR}/releases/mrmpanel-${MRMPANEL_VERSION}.sha256"
-# Bust CDN/proxy caches so --force upgrades actually get the new package
-CACHE_BUST="$(date +%s)"
+# Resolve which ref to install.
+ref=""
+case "$MRMPANEL_VERSION" in
+  latest)
+    if resolve_latest_tag >/tmp/mrm-tag.$$ 2>/dev/null && [[ -s /tmp/mrm-tag.$$ ]]; then
+      ref="$(cat /tmp/mrm-tag.$$)"
+      log "Latest release: ${ref}"
+    else
+      warn "Could not resolve latest release tag — falling back to main branch"
+      ref="main"
+    fi
+    rm -f /tmp/mrm-tag.$$ 2>/dev/null || true
+    ;;
+  main|master)
+    ref="main"
+    ;;
+  *)
+    # Normalize 0.3.12 -> v0.3.12 (tags are v-prefixed)
+    ref="${MRMPANEL_VERSION#v}"
+    ref="v${ref}"
+    ;;
+esac
+
+if [[ -n "${MRMPANEL_ARCHIVE_URL:-}" ]]; then
+  ARCHIVE_URL="$MRMPANEL_ARCHIVE_URL"
+elif [[ "$ref" == "main" ]]; then
+  ARCHIVE_URL="https://codeload.github.com/${GITHUB_REPO}/tar.gz/refs/heads/main"
+else
+  ARCHIVE_URL="https://codeload.github.com/${GITHUB_REPO}/tar.gz/refs/tags/${ref}"
+fi
 
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 
-log "Downloading package from ${TARBALL_URL}"
-fetch "${TARBALL_URL}?t=${CACHE_BUST}" mrmpanel.tar.gz \
-  || die "Download failed. Is DNS for mrmpanel.hostingandstuff.online pointing here?"
+log "Downloading mrmpanel (${ref:-custom archive}) from GitHub…"
+fetch "$ARCHIVE_URL" mrmpanel.tar.gz \
+  || die "Download failed: $ARCHIVE_URL
+Check the version exists: https://github.com/${GITHUB_REPO}/releases"
 
-if fetch "${CHECKSUM_URL}?t=${CACHE_BUST}" mrmpanel.sha256 2>/dev/null; then
-  log "Verifying checksum…"
-  if command -v sha256sum >/dev/null 2>&1; then
-    echo "$(awk '{print $1}' mrmpanel.sha256)  mrmpanel.tar.gz" | sha256sum -c - \
-      || die "Checksum mismatch — aborting"
-  fi
-else
-  warn "No checksum file found; continuing without verification"
-fi
-
-# Show which stack image this package ships (helps debug stale WordPress versions)
-if tar -tzf mrmpanel.tar.gz 2>/dev/null | grep -q 'stacks/wordpress.yml'; then
-  WP_IMG="$(tar -xOf mrmpanel.tar.gz --wildcards '*/stacks/wordpress.yml' 2>/dev/null | grep -E '^image:' | head -1 || true)"
-  [[ -n "$WP_IMG" ]] && log "Package WordPress stack: ${WP_IMG}"
+# Sanity: the tarball must look like the mrmpanel source tree.
+if ! tar -tzf mrmpanel.tar.gz 2>/dev/null | grep -q 'scripts/install-full.sh'; then
+  die "Downloaded archive does not contain scripts/install-full.sh — wrong source?"
 fi
 
 log "Extracting…"
 tar -xzf mrmpanel.tar.gz
-SRC="$(find "$WORKDIR" -mindepth 1 -maxdepth 1 -type d -name 'mrmpanel-*' | head -1)"
-[[ -n "$SRC" && -f "$SRC/scripts/install-full.sh" ]] || die "Package layout unexpected (missing scripts/install-full.sh)"
+SRC_DIR="$(find . -maxdepth 1 -type d -name 'mrmpanel-*' | head -1)"
+[[ -n "$SRC_DIR" && -f "$SRC_DIR/scripts/install-full.sh" ]] \
+  || die "Extracted archive missing install-full.sh"
 
-log "Starting full installer…"
-# Bash runs EXIT traps on exec — disarm so cleanup does not delete $SRC mid-install
-trap - EXIT
-# Reattach stdin to the terminal so password/hostname prompts work under: curl | bash.
-# -r is not enough: /dev/tty exists but cannot be opened without a controlling
-# terminal (e.g. ssh host 'sudo bash …'), which would abort the install.
-if { : </dev/tty; } 2>/dev/null; then
-  exec bash "$SRC/scripts/install-full.sh" "$@" </dev/tty
-else
-  exec bash "$SRC/scripts/install-full.sh" "$@"
-fi
+log "Starting installer…"
+cd "$SRC_DIR"
+exec bash scripts/install-full.sh "$@"
