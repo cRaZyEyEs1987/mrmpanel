@@ -939,14 +939,49 @@ print("admin bootstrap written")
 PY
 }
 
+panel_python() {
+  # Current dependencies require Python >= 3.11. Prefer the newest available.
+  local c
+  for c in python3.13 python3.12 python3.11; do
+    if command -v "$c" >/dev/null 2>&1; then
+      echo "$c"
+      return 0
+    fi
+  done
+  echo "python3"
+}
+
 install_panel_venv() {
   log "Installing panel Python environment…"
   if [[ "$PKG_MGR" == "dnf" ]]; then
-    dnf -y install python3 python3-pip python3-devel gcc 2>/dev/null || dnf -y install python3
+    # EL9's system python3 is 3.9 — too old for current panel dependencies.
+    # python3.12 is in AppStream on EL 9.x and the default on EL10.
+    dnf -y install python3.12 python3.12-pip 2>/dev/null \
+      || dnf -y install python3.11 python3.11-pip 2>/dev/null \
+      || dnf -y install python3 python3-pip python3-devel gcc 2>/dev/null \
+      || dnf -y install python3
   else
     DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip python3-venv
   fi
-  python3 -m venv "${INSTALL_ROOT}/panel/.venv"
+  local pybin
+  pybin="$(panel_python)"
+  if ! "$pybin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    err "Need Python >= 3.11 for the panel (found: $("$pybin" --version 2>&1)). Install python3.12."
+    return 1
+  fi
+  # Rebuild the venv when the interpreter changes or is too old — upgrading
+  # in place cannot cross interpreter versions.
+  local venv_py="${INSTALL_ROOT}/panel/.venv/bin/python"
+  if [[ -x "$venv_py" ]]; then
+    local venv_ver sys_ver
+    venv_ver="$("$venv_py" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo 0)"
+    sys_ver="$("$pybin" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+    if [[ "$venv_ver" != "$sys_ver" ]]; then
+      log "Rebuilding panel venv (python $venv_ver → $sys_ver)…"
+      rm -rf "${INSTALL_ROOT}/panel/.venv"
+    fi
+  fi
+  "$pybin" -m venv "${INSTALL_ROOT}/panel/.venv"
   "${INSTALL_ROOT}/panel/.venv/bin/pip" install --upgrade pip
   "${INSTALL_ROOT}/panel/.venv/bin/pip" install -r "${INSTALL_ROOT}/panel/requirements.txt"
 }
@@ -1224,8 +1259,17 @@ from app.services.users import grant_operator_access, operator_user
 
 features = load_features()
 if operator_user():
-    grant_operator_access(Path("/home"))
-    print(f"{operator_user()} can manage all hosting homes")
+    # Only mrmpanel-managed hosting homes — never all of /home, or unrelated
+    # user accounts (including the operator's own) get ACL-mangled.
+    from app.services.users import list_hosting_users, user_home
+
+    count = 0
+    for meta in list_hosting_users():
+        home = user_home(meta["username"])
+        if home.is_dir():
+            grant_operator_access(home)
+            count += 1
+    print(f"{operator_user()} can manage {count} hosting home(s)")
 if features.get("mail"):
     from app.services import mail
 

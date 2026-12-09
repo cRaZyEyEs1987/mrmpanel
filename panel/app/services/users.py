@@ -54,15 +54,37 @@ def grant_operator_access(path: Path, recursive: bool = True) -> None:
     if not username or not path.exists() or not shutil.which("setfacl"):
         return
 
-    access_cmd = ["setfacl"]
-    if recursive:
-        access_cmd.append("-R")
-    access_cmd.extend(["-m", f"u:{username}:rwX", str(path)])
-    _run(access_cmd)
+    # Walk manually instead of setfacl -R so .ssh trees can be skipped:
+    # ACL entries inflate the group-write mask, which makes sshd StrictModes
+    # refuse authorized_keys and locks users out of key-based SSH.
+    def _walk(target: Path) -> tuple[list[Path], list[Path]]:
+        dirs: list[Path] = []
+        files: list[Path] = []
+        if target.is_symlink() or target.is_file():
+            files.append(target)
+            return dirs, files
+        if not target.is_dir():
+            return dirs, files
+        dirs.append(target)
+        if recursive:
+            for root, names, filenames in os.walk(target):
+                names[:] = [n for n in names if n != ".ssh"]
+                for name in names:
+                    dirs.append(Path(root) / name)
+                for name in filenames:
+                    files.append(Path(root) / name)
+        else:
+            for child in target.iterdir():
+                if child.name == ".ssh":
+                    continue
+                files.append(child)
+        return dirs, files
 
-    directories = [path] if path.is_dir() else []
-    if recursive and path.is_dir():
-        directories.extend(Path(root) / name for root, names, _ in os.walk(path) for name in names)
+    directories, plain_files = _walk(path)
+    targets = directories + plain_files
+    for start in range(0, len(targets), 200):
+        batch = targets[start : start + 200]
+        _run(["setfacl", "-m", f"u:{username}:rwX", *map(str, batch)])
     # Default ACLs make access persistent for files and directories created later.
     for start in range(0, len(directories), 200):
         batch = directories[start : start + 200]
