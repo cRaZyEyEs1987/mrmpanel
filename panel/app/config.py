@@ -67,6 +67,7 @@ def default_features() -> dict[str, Any]:
         "mail_smarthost_port": "587",
         "mail_smarthost_user": "",
         "mail_smarthost_tls": True,
+        "db_public": False,
     }
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,17 @@ def load_admin() -> dict[str, Any] | None:
         if secrets_pw.exists():
             create_admin("admin", secrets_pw.read_text().strip())
         else:
-            create_admin("admin", "admin")
+            # Never fall back to a well-known password: generate a random one
+            # and store it where the operator (root) can read it. Development
+            # environments already write their own secrets/admin_password.
+            password = secrets.token_urlsafe(16)
+            try:
+                secrets_pw.parent.mkdir(parents=True, exist_ok=True)
+                secrets_pw.write_text(password)
+                secrets_pw.chmod(0o600)
+            except OSError:
+                pass
+            create_admin("admin", password)
     return json.loads(_admin_path().read_text())
 
 
@@ -157,6 +168,52 @@ def verify_admin_totp(code: str) -> bool:
     if not secret:
         return False
     return bool(pyotp.TOTP(secret).verify(str(code or "").strip(), valid_window=1))
+
+
+class LoginThrottle:
+    """In-memory brute-force throttle for panel logins.
+
+    Counts failures per key over a rolling window; after a few free tries
+    each further failure imposes an exponentially growing wait (capped),
+    which makes online password guessing impractical while barely affecting
+    humans who typo once or twice.
+    """
+
+    WINDOW_SEC = 600
+    FREE_TRIES = 3
+    MAX_DELAY_SEC = 300
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fails: dict[str, list[float]] = {}
+
+    def _prune(self, key: str, now: float) -> list[float]:
+        attempts = [t for t in self._fails.get(key, []) if now - t < self.WINDOW_SEC]
+        self._fails[key] = attempts
+        return attempts
+
+    def retry_after(self, key: str) -> int:
+        now = time.time()
+        with self._lock:
+            attempts = self._prune(key, now)
+        if len(attempts) <= self.FREE_TRIES:
+            return 0
+        delay = min(2 ** (len(attempts) - self.FREE_TRIES - 1), self.MAX_DELAY_SEC)
+        wait = delay - (now - attempts[-1])
+        return max(0, int(wait + 0.5))
+
+    def record_failure(self, key: str) -> None:
+        now = time.time()
+        with self._lock:
+            self._prune(key, now)
+            self._fails.setdefault(key, []).append(now)
+
+    def record_success(self, key: str) -> None:
+        with self._lock:
+            self._fails.pop(key, None)
+
+
+login_throttle = LoginThrottle()
 
 
 def is_admin(user: dict[str, Any] | None) -> bool:

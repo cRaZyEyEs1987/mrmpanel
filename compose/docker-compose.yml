@@ -45,7 +45,9 @@ services:
     networks:
       - mrmpanel
     ports:
-      - "3306:3306"
+      # Localhost-only by default — sites reach the DB over the docker network.
+      # Set MRMPANEL_DB_BIND=0.0.0.0 (and open the firewall) for remote access.
+      - "${MRMPANEL_DB_BIND:-127.0.0.1}:3306:3306"
 
   postgres:
     image: postgres:16-alpine
@@ -61,7 +63,7 @@ services:
     networks:
       - mrmpanel
     ports:
-      - "5432:5432"
+      - "${MRMPANEL_DB_BIND:-127.0.0.1}:5432:5432"
 
   mail:
     image: ghcr.io/docker-mailserver/docker-mailserver:15.1.0

@@ -101,6 +101,26 @@
 {% endif %}
 
 <section class="card-form">
+  <h2>Git deploy on push</h2>
+  <p class="muted">Auto-deploy this site when you push. Paste the webhook URL into your repository's webhook settings (GitHub or GitLab). The repository below is what gets deployed — the webhook payload is only used as a trigger.</p>
+  {% if webhook_url %}
+  <p>Webhook URL: <code style="word-break:break-all">{{ webhook_url }}</code></p>
+  {% endif %}
+  <form method="post" action="/u/sites/{{ site.id }}/deploy-settings" class="grid-form">
+    <label>Repository URL
+      <input type="text" name="git_repo" value="{{ git_repo }}" placeholder="https://github.com/you/repo.git" style="width:100%">
+    </label>
+    <label>Branch
+      <input type="text" name="git_branch" value="{{ git_branch or 'main' }}" placeholder="main">
+    </label>
+    <label style="display:flex;align-items:center;gap:0.4rem">
+      <input type="checkbox" name="rotate_secret" value="1"> Rotate webhook secret (old URL stops working)
+    </label>
+    <button type="submit">Save deploy settings</button>
+  </form>
+</section>
+
+<section class="card-form">
   <h2>PHP / config overrides</h2>
   <p class="muted">Applies to your account config (e.g. php.ini) under your home directory.</p>
   <form method="post" action="/u/sites/{{ site.id }}/settings">

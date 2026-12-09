@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.3.12"
+MRMPANEL_VERSION="0.4.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -983,16 +983,25 @@ required_ports() {
     echo "587/tcp"
     echo "993/tcp"
   fi
-  if [[ "$FEATURE_MARIADB" == "1" ]]; then
-    echo "3306/tcp"
-  fi
-  if [[ "$FEATURE_POSTGRES" == "1" ]]; then
-    echo "5432/tcp"
+  # Database ports are only opened when remote DB access is explicitly
+  # enabled — the containers bind localhost otherwise.
+  if db_public_enabled; then
+    if [[ "$FEATURE_MARIADB" == "1" ]]; then
+      echo "3306/tcp"
+    fi
+    if [[ "$FEATURE_POSTGRES" == "1" ]]; then
+      echo "5432/tcp"
+    fi
   fi
   if [[ "$FEATURE_DNS" == "1" ]]; then
     echo "53/tcp"
     echo "53/udp"
   fi
+}
+
+db_public_enabled() {
+  [[ "${MRMPANEL_DB_PUBLIC:-0}" == "1" ]] && return 0
+  [[ -f "$FEATURES_FILE" ]] && grep -q '"db_public"[[:space:]]*:[[:space:]]*true' "$FEATURES_FILE" 2>/dev/null
 }
 
 open_firewall_ports() {
@@ -1042,9 +1051,11 @@ install_systemd_unit() {
   install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-healthcheck.service" /etc/systemd/system/mrmpanel-healthcheck.service
   install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-healthcheck.timer" /etc/systemd/system/mrmpanel-healthcheck.timer
   mkdir -p /etc/mrmpanel
-  # Keep the existing key on upgrades so logged-in sessions survive
+  # Keep the existing key on upgrades so logged-in sessions survive.
+  # Append only — never truncate the file or other entries are lost.
   if ! grep -q '^MRMPANEL_SECRET=' /etc/mrmpanel/panel.env 2>/dev/null; then
-    echo "MRMPANEL_SECRET=$(openssl rand -hex 32)" > /etc/mrmpanel/panel.env
+    touch /etc/mrmpanel/panel.env
+    echo "MRMPANEL_SECRET=$(openssl rand -hex 32)" >> /etc/mrmpanel/panel.env
   fi
   chmod 600 /etc/mrmpanel/panel.env
   systemctl daemon-reload
@@ -1232,6 +1243,11 @@ start_stack() {
   export MRMPANEL_HOSTNAME="$SERVER_HOSTNAME"
   export MRMPANEL_MARIADB_ROOT_PASSWORD MRMPANEL_POSTGRES_PASSWORD MRMPANEL_ROUNDCUBE_DB_PASSWORD MRMPANEL_ROUNDCUBE_DES_KEY
   export MRMPANEL_MAIL_DOMAIN MRMPANEL_PDNS_API_KEY
+  if db_public_enabled; then
+    export MRMPANEL_DB_BIND="0.0.0.0"
+  else
+    export MRMPANEL_DB_BIND="127.0.0.1"
+  fi
   mkdir -p "${DATA_ROOT}/dns"
   # PowerDNS container runs as uid/gid 953
   chown 953:953 "${DATA_ROOT}/dns" 2>/dev/null || true

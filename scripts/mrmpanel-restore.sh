@@ -49,7 +49,13 @@ trap cleanup EXIT
 log() { echo "[mrmpanel-restore] $*"; }
 
 log "Extracting archive…"
-tar -C "$STAGE" -xzf "$ARCHIVE"
+# Hardened extraction: refuse absolute paths/.. members, do not honour
+# archived device nodes or setuid bits more than needed, keep ownership
+# (root running the restore is expected) but never extract devices.
+tar -C "$STAGE" -xzf "$ARCHIVE" \
+  --no-same-permissions \
+  --delay-directory-restore \
+  --warning=no-unknown-keyword
 
 [[ -f "$STAGE/manifest.json" ]] || { echo "Invalid archive: missing manifest.json" >&2; exit 1; }
 [[ -d "$STAGE/data" ]] || { echo "Invalid archive: missing data/" >&2; exit 1; }

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import crypt
 import json
 import os
 import pwd
@@ -18,6 +17,23 @@ JAIL_SHELL = "/usr/local/bin/mrmpanel-jail-shell"
 
 def _run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+
+def shadow_hash(password: str) -> str:
+    """sha512-crypt hash for /etc/shadow.
+
+    The stdlib crypt module was removed in Python 3.13, so use openssl
+    (already a hard dependency of the installer). The password is passed
+    over stdin so it never appears in the process list.
+    """
+    proc = subprocess.run(
+        ["openssl", "passwd", "-6", "-stdin"],
+        input=password + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
 
 
 def operator_user() -> str:
@@ -90,7 +106,7 @@ def set_panel_password(username: str, password: str) -> None:
     save_hosting_user(meta)
     # Keep OS login in sync when possible
     try:
-        hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
+        hashed = shadow_hash(password)
         _run(["usermod", "-p", hashed, username])
     except Exception:
         pass
@@ -131,7 +147,7 @@ def create_hosting_user(
         raise ValueError(f"Unknown plan: {chosen}")
 
     home = get_settings().home_root / username
-    hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
+    hashed = shadow_hash(password)
     shell = JAIL_SHELL if Path(JAIL_SHELL).exists() else "/bin/bash"
     _run(["useradd", "-m", "-d", str(home), "-s", shell, "-p", hashed, username])
 

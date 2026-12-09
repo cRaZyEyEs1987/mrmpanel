@@ -87,7 +87,7 @@ def restart_site_container(site_id: str, username: str) -> dict[str, Any]:
             "action": "restart",
             "site_id": site_id,
             "container": container,
-            "message": f"Container restarted",
+            "message": "Container restarted",
         }
     except subprocess.TimeoutExpired:
         raise RuntimeError("Restart timed out after 30s")
@@ -120,7 +120,6 @@ def rebuild_site_container(site_id: str, username: str) -> dict[str, Any]:
         raise RuntimeError("Stop timed out")
 
     import shutil
-    from pathlib import Path
 
     cache_dirs = [
         "node_modules",
@@ -161,5 +160,5 @@ def rebuild_site_container(site_id: str, username: str) -> dict[str, Any]:
         "site_id": site_id,
         "container": container,
         "cleared": cleared,
-        "message": f"Caches cleared and container restarting",
+        "message": "Caches cleared and container restarting",
     }

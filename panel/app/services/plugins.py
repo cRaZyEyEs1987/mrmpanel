@@ -5,7 +5,6 @@ import re
 import subprocess
 from pathlib import Path
 
-from ..config import get_settings
 from .users import user_home
 
 SAFE_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")

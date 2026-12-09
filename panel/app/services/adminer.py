@@ -133,7 +133,7 @@ def ensure_container() -> dict[str, Any]:
 def get_database_credentials(db_id: str, username: str) -> dict[str, Any]:
     """Return full credentials for a DB owned by username."""
     from . import databases
-    from .sites import get_site, list_sites
+    from .sites import get_site
 
     db_id = str(db_id or "").strip()
     if db_id.startswith("site__"):

@@ -155,8 +155,8 @@ def add_domain(
     *,
     allow_delegation: bool = False,
 ) -> dict[str, Any]:
-    from .users import get_hosting_user
     from . import plans as plans_svc
+    from .users import get_hosting_user
 
     name = normalize_domain(domain)
     sync_from_sites()

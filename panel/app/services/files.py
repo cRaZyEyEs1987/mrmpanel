@@ -11,7 +11,6 @@ from typing import Any
 
 from .users import grant_operator_access, user_home
 
-
 TEXT_EXTENSIONS = {
     ".txt",
     ".md",

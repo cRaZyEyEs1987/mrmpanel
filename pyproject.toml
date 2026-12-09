@@ -1,0 +1,8 @@
+[tool.ruff.lint]
+# Start strict about real bugs (pyflakes + import order), lenient about
+# style: this codebase intentionally uses broad excepts in service layers
+# and subprocess.run without check for best-effort operations.
+select = ["F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r panel/requirements.txt
+          pip install pytest pip-audit ruff
+
+      - name: Ruff
+        run: ruff check panel/app tests
+
+      - name: Compile check
+        run: python -m compileall -q panel/app
+
+      - name: Pytest
+        run: python -m pytest tests -q
+
+      - name: pip-audit
+        # Fails the build on known-vulnerable pinned dependencies.
+        run: pip-audit --strict
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shellcheck installers and scripts
+        # Severity "error" only: these scripts predate linting — ratchet up
+        # to "warning" once the backlog is cleaned.
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+                   shellcheck -S error install.sh uninstall.sh scripts/install-full.sh scripts/mrmpanel-backup.sh scripts/mrmpanel-restore.sh scripts/mrmpanel-avscan.sh scripts/publish-release.sh scripts/dev-panel.sh scripts/dns-debug.sh panel/mrmpanel-healthcheck.sh scripts/mrmpanel-jail-shell

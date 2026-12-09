@@ -122,7 +122,11 @@ reproducible box, set `MRMPANEL_VERSION` (e.g. `0.2.6`) before running
 | Webmail | `https://<managed-domain>/webmail/` |
 
 Firewall ports opened for selected features: `8080`; web `80/443`; mail
-`25/465/587/993`; MariaDB `3306`; Postgres `5432`; DNS `53/tcp+udp`.
+`25/465/587/993`; DNS `53/tcp+udp`. MariaDB and Postgres are bound to
+**localhost only** (sites reach them over the internal Docker network); remote
+database access is opt-in — set `"db_public": true` in
+`/var/lib/mrmpanel/features.json` (or `MRMPANEL_DB_PUBLIC=1` at install time)
+and re-run the installer/upgrade to bind `0.0.0.0` and open `3306`/`5432`.
 
 With DNS enabled, hostname `server.example.com` → nameservers
 `ns1.example.com` / `ns2.example.com` (same IP by default). Set glue at the

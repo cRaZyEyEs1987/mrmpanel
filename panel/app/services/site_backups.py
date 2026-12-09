@@ -430,8 +430,26 @@ def _clear_directory(path: Path) -> None:
             child.unlink(missing_ok=True)
 
 
-def _extract_files(tar: tarfile.TarFile, dest: Path) -> int:
+def _link_target_safe(dest: Path, rel: str, linkname: str) -> bool:
+    """True if recreating this symlink cannot escape dest.
+
+    The check is lexical on purpose: every symlink we recreate must point
+    somewhere inside the tree using normalized relative resolution. Since no
+    absolute or escaping links are ever recreated, chained links cannot
+    escape either.
+    """
+    if not linkname or linkname.startswith("/"):
+        return False
+    link_dir = os.path.dirname(os.path.join(str(dest), rel))
+    final = os.path.normpath(os.path.join(link_dir, linkname))
+    root = os.path.normpath(str(dest))
+    return final == root or final.startswith(root + os.sep)
+
+
+def _extract_files(tar: tarfile.TarFile, dest: Path) -> tuple[int, int]:
+    """Extract files/ members into dest. Returns (files_written, links_skipped)."""
     count = 0
+    links_skipped = 0
     for member in tar.getmembers():
         name = member.name.lstrip("./")
         if name == "files" or not name.startswith("files/"):
@@ -444,16 +462,27 @@ def _extract_files(tar: tarfile.TarFile, dest: Path) -> int:
         if member.isdir():
             target.mkdir(parents=True, exist_ok=True)
             continue
-        if not member.isfile() and not member.issym():
-            continue
         target.parent.mkdir(parents=True, exist_ok=True)
+        if member.issym():
+            # Recreate symlinks as symlinks — but only if the target is
+            # relative and stays inside the restore tree.
+            if _link_target_safe(dest.resolve(), rel, member.linkname or ""):
+                target.unlink(missing_ok=True)
+                os.symlink(member.linkname, target)
+                count += 1
+            else:
+                links_skipped += 1
+            continue
+        if not member.isfile():
+            # Devices, fifos and hard links are never recreated.
+            continue
         source = tar.extractfile(member)
         if source is None:
             continue
         with target.open("wb") as out:
             shutil.copyfileobj(source, out)
         count += 1
-    return count
+    return count, links_skipped
 
 
 def restore_backup(username: str, name: str) -> dict[str, Any]:
@@ -490,7 +519,7 @@ def restore_backup(username: str, name: str) -> dict[str, Any]:
         stopped = True
         with tarfile.open(path, "r:gz") as tar:
             _clear_directory(files_path)
-            file_count = _extract_files(tar, files_path)
+            file_count, links_skipped = _extract_files(tar, files_path)
             if wants_db:
                 dump_member = str(meta.get("database_file") or "database.sql")
                 member = tar.getmember(dump_member)
@@ -517,6 +546,7 @@ def restore_backup(username: str, name: str) -> dict[str, Any]:
             "domain": site.get("domain"),
             "files_restored": file_count,
             "database_restored": wants_db,
+            "unsafe_links_skipped": links_skipped,
         }
     finally:
         if stopped:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -168,13 +169,65 @@ def mirror_url() -> str:
     ).rstrip("/")
 
 
+GITHUB_REPO = "cRaZyEyEs1987/mrmpanel"
+
+
+def _fetch_github_version() -> str | None:
+    """Latest version from GitHub releases (falling back to tags).
+
+    This is the primary update channel: the public mirror no longer carries
+    machine-readable version markup, while GitHub tags every release.
+    """
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "mrmpanel-update-checker",
+    }
+    with httpx.Client(timeout=15.0, follow_redirects=True, headers=headers) as client:
+        try:
+            r = client.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
+            if r.status_code == 200:
+                tag = str(r.json().get("tag_name") or "").strip().lstrip("v")
+                if parse_version(tag):
+                    return tag
+        except httpx.HTTPError:
+            pass
+        try:
+            r = client.get(f"https://api.github.com/repos/{GITHUB_REPO}/tags?per_page=30")
+            if r.status_code == 200:
+                versions = []
+                for item in r.json():
+                    tag = str(item.get("name") or "").strip().lstrip("v")
+                    parsed = parse_version(tag)
+                    if parsed:
+                        versions.append((parsed, tag))
+                if versions:
+                    versions.sort()
+                    return versions[-1][1]
+        except httpx.HTTPError:
+            pass
+    return None
+
+
 def fetch_mirror_version() -> dict[str, Any]:
-    url = f"{mirror_url()}/"
+    """Detect the latest available mrmpanel version.
+
+    Tries GitHub first, then falls back to scraping the legacy mirror page
+    for installs pinned to a custom MRMPANEL_MIRROR.
+    """
     out: dict[str, Any] = {
         "mirror": mirror_url(),
         "latest": None,
         "error": None,
     }
+    try:
+        latest = _fetch_github_version()
+        if latest:
+            out["latest"] = latest
+            return out
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)
+
+    url = f"{mirror_url()}/"
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
             r = client.get(url)
@@ -189,10 +242,11 @@ def fetch_mirror_version() -> dict[str, Any]:
             m = re.search(r"\b([0-9]+\.[0-9]+\.[0-9]+)\b", text)
         if m:
             out["latest"] = m.group(1)
-        else:
-            out["error"] = "Could not parse mirror release version"
+        elif not out["error"]:
+            out["error"] = "Could not determine latest release version"
     except Exception as exc:  # noqa: BLE001
-        out["error"] = str(exc)
+        if not out["error"]:
+            out["error"] = str(exc)
     return out
 
 
@@ -322,14 +376,14 @@ def run_panel_upgrade(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
     log_file = log_dir / "panel-upgrade.log"
     script = data_dir / "cache" / "panel-upgrade.sh"
     script.parent.mkdir(parents=True, exist_ok=True)
-    flag_str = " ".join(flags)
+    flag_str = " ".join(shlex.quote(f) for f in flags)
     script.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        f"exec >>{log_file} 2>&1\n"
+        f"exec >>{shlex.quote(str(log_file))} 2>&1\n"
         "echo \"=== panel upgrade $(date -u +%Y-%m-%dT%H:%M:%SZ) ===\"\n"
-        f"export MRMPANEL_MIRROR={mirror!r}\n"
-        f"export MRMPANEL_ADMIN_PASSWORD=\"$(tr -d '\\n' < {secrets})\"\n"
+        f"export MRMPANEL_MIRROR={shlex.quote(mirror)}\n"
+        f"export MRMPANEL_ADMIN_PASSWORD=\"$(tr -d '\\n' < {shlex.quote(str(secrets))})\"\n"
         "unset MRMPANEL_VERSION\n"
         "sleep 2\n"
         f'curl -fsSL "$MRMPANEL_MIRROR/install.sh" | bash -s -- {flag_str}\n'

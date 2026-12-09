@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -9,20 +10,21 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
+from . import auth as auth_mod
 from .auth import authenticate, is_admin, is_hosting_user
 from .config import ensure_data_dirs, get_settings, load_features, save_features
 from .csrf import CSRFMiddleware, ensure_csrf_token
 from .services import (
     adminer as adminer_svc,
+)
+from .services import (
     antivirus,
     backups,
     certs,
     databases,
     deploy_jobs,
-    disk_quota,
     dns,
     domains,
-    files as files_svc,
     git_deploy,
     mail,
     panel_http,
@@ -40,7 +42,9 @@ from .services import (
     webmail_sso,
     wp_actions,
 )
-from . import auth as auth_mod
+from .services import (
+    files as files_svc,
+)
 
 ensure_data_dirs()
 settings = get_settings()
@@ -159,6 +163,12 @@ def selected_admin_user(request: Request) -> str:
 # ── Auth ──────────────────────────────────────────────────────────────
 
 
+def _login_throttle_key(request: Request, username: str) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",", 1)[0].strip() or (request.client.host if request.client else "")
+    return f"{username.strip().lower()}|{ip}"
+
+
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
     user = current_user(request)
@@ -166,7 +176,7 @@ async def login_page(request: Request):
         if is_admin(user):
             return RedirectResponse("/", status_code=303)
         return RedirectResponse("/u/", status_code=303)
-    return templates.TemplateResponse("login.html", ctx(request, error=None))
+    return templates.TemplateResponse(request, "login.html", ctx(request, error=None))
 
 
 @app.post("/login")
@@ -175,13 +185,23 @@ async def login_submit(
     username: str = Form(...),
     password: str = Form(...),
 ):
+    key = _login_throttle_key(request, username)
+    wait = auth_mod.login_throttle.retry_after(key)
+    if wait > 0:
+        return templates.TemplateResponse(request, 
+            "login.html",
+            ctx(request, error=f"Too many failed attempts — try again in {wait} seconds"),
+            status_code=429,
+        )
     user = authenticate(username.strip(), password)
     if not user:
-        return templates.TemplateResponse(
+        auth_mod.login_throttle.record_failure(key)
+        return templates.TemplateResponse(request, 
             "login.html",
             ctx(request, error="Invalid username or password"),
             status_code=401,
         )
+    auth_mod.login_throttle.record_success(key)
     if is_admin(user) and auth_mod.admin_totp_enabled():
         request.session["pending_2fa"] = user
         return RedirectResponse("/login/totp", status_code=303)
@@ -197,7 +217,7 @@ async def login_totp_page(request: Request):
     pending = request.session.get("pending_2fa")
     if not pending:
         return RedirectResponse("/login", status_code=303)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "login_totp.html",
         ctx(request, error=None, pending_username=pending.get("username")),
     )
@@ -208,8 +228,21 @@ async def login_totp_submit(request: Request, code: str = Form(...)):
     pending = request.session.get("pending_2fa")
     if not pending:
         return RedirectResponse("/login", status_code=303)
+    key = _login_throttle_key(request, str(pending.get("username") or "") + "|totp")
+    wait = auth_mod.login_throttle.retry_after(key)
+    if wait > 0:
+        return templates.TemplateResponse(request, 
+            "login_totp.html",
+            ctx(
+                request,
+                error=f"Too many failed attempts — try again in {wait} seconds",
+                pending_username=pending.get("username"),
+            ),
+            status_code=429,
+        )
     if not auth_mod.verify_admin_totp(code):
-        return templates.TemplateResponse(
+        auth_mod.login_throttle.record_failure(key)
+        return templates.TemplateResponse(request, 
             "login_totp.html",
             ctx(
                 request,
@@ -218,6 +251,7 @@ async def login_totp_submit(request: Request, code: str = Form(...)):
             ),
             status_code=401,
         )
+    auth_mod.login_throttle.record_success(key)
     request.session.pop("pending_2fa", None)
     request.session["user"] = pending
     return RedirectResponse("/", status_code=303)
@@ -275,7 +309,7 @@ async def dashboard(request: Request):
             "panel": {"detail": str(exc), "update_available": False, "error": str(exc)},
             "cached": False,
         }
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "dashboard.html",
         ctx(
             request,
@@ -446,7 +480,7 @@ async def users_page(request: Request):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -492,7 +526,7 @@ async def users_create(
         ok = f"User {username} created — they can sign in at /login"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -515,7 +549,7 @@ async def users_set_plan(request: Request, username: str, plan_id: str = Form(..
         ok = f"Assigned {username} to plan {plan['name']}"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -548,7 +582,7 @@ async def users_delete(
         ok = f"User {username} deleted"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -584,7 +618,7 @@ async def plans_create(
         ok = f"Plan {plan['name']} created"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -607,7 +641,7 @@ async def plans_delete(request: Request, plan_id: str):
         ok = f"Plan {plan_id} deleted"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -645,7 +679,7 @@ async def plans_update(
         ok = f"Plan {plan['name']} updated"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "users.html",
         ctx(
             request,
@@ -708,7 +742,7 @@ async def domains_page(request: Request):
     )
     flash_ok = request.session.pop("domains_ok", None)
     flash_error = request.session.pop("domains_error", None)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "domains.html",
         ctx(
             request,
@@ -746,7 +780,7 @@ async def domains_create(
     domain_list = _enrich_domain_list(
         domains.list_domains_for_user(selected) if selected else domains.list_domains()
     )
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "domains.html",
         ctx(
             request,
@@ -950,7 +984,7 @@ async def sites_page(request: Request):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "sites.html",
         _admin_sites_ctx(request),
     )
@@ -979,7 +1013,7 @@ async def sites_create(
         ok = f"Deployed {domain} ({stack_id}) — open http://{domain}"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "sites.html",
         _admin_sites_ctx(request, error=error, ok=ok),
     )
@@ -1068,7 +1102,7 @@ async def sites_enable_ssl(request: Request, site_id: str):
         )
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "sites.html",
         _admin_sites_ctx(request, error=error, ok=ok),
     )
@@ -1099,7 +1133,7 @@ async def sites_delete(
                     ok += " Linked database was kept."
         except Exception as e:
             error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "sites.html",
         _admin_sites_ctx(request, error=error, ok=ok),
     )
@@ -1112,12 +1146,12 @@ async def databases_page(request: Request):
         return gate
     features = load_features()
     if not features.get("mariadb") and not features.get("postgres"):
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "module_disabled.html",
             ctx(request, module="Databases", reason="No SQL engine was selected during install."),
         )
     selected = selected_admin_user(request)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "databases.html",
         ctx(
             request,
@@ -1151,7 +1185,7 @@ async def databases_create(
         ok = "Database created"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "databases.html",
         ctx(
             request,
@@ -1207,7 +1241,7 @@ async def mail_page(request: Request):
         return gate
     features = load_features()
     if not features.get("mail"):
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "module_disabled.html",
             ctx(
                 request,
@@ -1215,7 +1249,7 @@ async def mail_page(request: Request):
                 reason="Mail was not selected during install.",
             ),
         )
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "mail.html",
         _admin_mail_ctx(request, request.query_params.get("domain") or ""),
     )
@@ -1251,7 +1285,7 @@ async def mail_add_mailbox(
             ok += f" → {path}"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "mail.html",
         _admin_mail_ctx(request, domain, error=error, ok=ok),
     )
@@ -1277,7 +1311,7 @@ async def mail_delete_mailbox(request: Request, email: str = Form(...)):
         ok = f"Mailbox {email} deleted"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "mail.html",
         _admin_mail_ctx(request, domain, error=error, ok=ok),
     )
@@ -1302,7 +1336,7 @@ async def mail_dkim(request: Request, domain: str = Form(...)):
         ok = "DKIM enabled — publish the TXT record below"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "mail.html",
         _admin_mail_ctx(
             request,
@@ -1344,7 +1378,7 @@ async def mail_webmail_sso(request: Request, email: str = Form(...)):
             raise ValueError("Unknown mailbox")
         return RedirectResponse(webmail_sso.webmail_sso_url(email), status_code=303)
     except Exception as e:
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "mail.html",
             _admin_mail_ctx(request, domain, error=str(e)),
         )
@@ -1371,7 +1405,7 @@ async def plugins_page(request: Request):
         or (hosting[0]["username"] if hosting else "")
     )
     plugin_list = plugins.list_plugins(plugin_user) if plugin_user else []
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "plugins.html",
         ctx(
             request,
@@ -1400,7 +1434,7 @@ async def plugins_install(
         ok = f"Plugin {name} installed under home jail"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "plugins.html",
         ctx(
             request,
@@ -1430,7 +1464,7 @@ async def plugins_run(
         ok = "Plugin finished"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "plugins.html",
         ctx(
             request,
@@ -1488,7 +1522,7 @@ async def settings_page(request: Request):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "settings.html",
         _settings_ctx(request),
     )
@@ -1533,7 +1567,7 @@ async def settings_mail_security(
     except Exception as exc:
         error = str(exc)
         ok = None
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "settings.html",
         _settings_ctx(
             request,
@@ -1569,7 +1603,7 @@ async def settings_dns_save(
         ok = "Nameserver settings saved and base zone updated."
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "settings.html",
         _settings_ctx(request, error=error, ok=ok),
     )
@@ -1590,7 +1624,7 @@ async def settings_dns_debug(request: Request, domain: str = Form("")):
         dns_failed = any(c["critical"] and not c["pass"] for c in report.get("checks", []))
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "settings.html",
         _settings_ctx(
             request,
@@ -1612,7 +1646,7 @@ async def admin_antivirus(request: Request):
     av_status = antivirus.get_clamav_status()
     scans = antivirus.list_scans()
     quarantine = antivirus.list_quarantine()
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "admin/antivirus.html",
         ctx(
             request,
@@ -1692,7 +1726,7 @@ async def admin_antivirus_scan_detail(request: Request, scan_id: str):
         request.session["av_error"] = "Scan not found"
         return RedirectResponse("/admin/antivirus", status_code=303)
     infected = details.get("infected") or []
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "admin/antivirus_scan.html",
         ctx(request, details=details, infected=infected),
     )
@@ -1724,7 +1758,7 @@ async def admin_spam(request: Request):
     whitelist = spam.get_whitelist()
     stats = spam.get_spam_stats()
     spam_log = spam.get_spam_log(limit=100)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "admin/spam.html",
         ctx(
             request,
@@ -1766,7 +1800,7 @@ async def admin_spam_whitelist_add(request: Request, email: str = Form("")):
     if isinstance(gate, RedirectResponse):
         return gate
     email = email.strip().lower()
-    result = spam.add_to_whitelist(email)
+    spam.add_to_whitelist(email)
     request.session["spam_ok"] = f"Added to whitelist: {email}"
     return RedirectResponse("/admin/spam", status_code=303)
 
@@ -1777,7 +1811,7 @@ async def admin_spam_whitelist_remove(request: Request, email: str = Form("")):
     if isinstance(gate, RedirectResponse):
         return gate
     email = email.strip().lower()
-    result = spam.remove_from_whitelist(email)
+    spam.remove_from_whitelist(email)
     request.session["spam_ok"] = f"Removed from whitelist: {email}"
     return RedirectResponse("/admin/spam", status_code=303)
 
@@ -1801,7 +1835,7 @@ async def user_dashboard(request: Request):
     flash_ok = request.session.pop("u_dash_ok", None)
     flash_error = request.session.pop("u_dash_error", None)
     flash_actions = request.session.pop("u_dash_actions", None)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/dashboard.html",
         ctx(
             request,
@@ -1885,7 +1919,7 @@ async def user_domains_page(request: Request):
     )
     flash_ok = request.session.pop("u_domains_ok", None)
     flash_error = request.session.pop("u_domains_error", None)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/domains.html",
         ctx(
             request,
@@ -1915,7 +1949,7 @@ async def user_domains_create(request: Request, domain: str = Form(...)):
     except Exception as exc:
         error = str(exc)
     domain_list = _enrich_domain_list(domains.list_domains_for_user(username))
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/domains.html",
         ctx(
             request,
@@ -2050,7 +2084,7 @@ async def user_sites(request: Request):
     if isinstance(gate, RedirectResponse):
         return gate
     username = gate["username"]
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/sites.html",
         ctx(
             request,
@@ -2085,7 +2119,7 @@ async def user_sites_create(
         ok = f"Deployed {domain} — open http://{domain.strip().lower()} (not :8080 / not bare IP)"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/sites.html",
         ctx(
             request,
@@ -2166,9 +2200,25 @@ def _site_settings_ctx(
                 app_ver = sites._read_wp_version(path)
         except Exception:
             app_ver = None
+    deploy_secret = str(site.get("deploy_secret") or "")
+    if not deploy_secret:
+        # Lazily create the secret so the webhook URL is visible on first view.
+        try:
+            deploy_secret = git_deploy.generate_deploy_secret()
+            site = sites.update_site_meta(site["id"], deploy_secret=deploy_secret)
+        except Exception:
+            deploy_secret = ""
+    webhook_url = (
+        f"{connection_status(request)['url']}webhook/git/{site['id']}/{deploy_secret}"
+        if deploy_secret
+        else ""
+    )
     return ctx(
         request,
         site=site,
+        webhook_url=webhook_url,
+        git_repo=str(site.get("git_repo") or ""),
+        git_branch=str(site.get("git_branch") or "main"),
         guidance=mail.dns_guidance(site["domain"]),
         mail_guidance=mail.dns_guidance(mail_domain),
         mail_domain=mail_domain,
@@ -2196,7 +2246,7 @@ async def user_site_settings(request: Request, site_id: str):
     php_path = users.user_home(username) / "config" / "php.ini"
     if php_path.exists():
         php_ini = php_path.read_text()
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/site_settings.html",
         _site_settings_ctx(request, site, php_ini),
     )
@@ -2224,7 +2274,46 @@ async def user_site_settings_save(
         ok = "Settings saved"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
+        "user/site_settings.html",
+        _site_settings_ctx(request, site, php_ini, error=error, ok=ok),
+    )
+
+
+@app.post("/u/sites/{site_id}/deploy-settings")
+async def user_site_deploy_settings(
+    request: Request,
+    site_id: str,
+    git_repo: str = Form(""),
+    git_branch: str = Form("main"),
+    rotate_secret: str = Form(""),
+):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    site = sites.site_owned_by(site_id, username)
+    if not site:
+        return RedirectResponse("/u/sites", status_code=303)
+    error = ok = None
+    try:
+        fields: dict[str, Any] = {}
+        repo = git_repo.strip()
+        if repo:
+            git_deploy.validate_repo_url(repo)
+        fields["git_repo"] = repo
+        fields["git_branch"] = git_deploy.validate_branch(git_branch.strip() or "main")
+        if rotate_secret == "1" or not site.get("deploy_secret"):
+            fields["deploy_secret"] = git_deploy.generate_deploy_secret()
+        site = sites.update_site_meta(site_id, **fields)
+        ok = "Deploy settings saved"
+    except Exception as e:
+        error = str(e)
+    php_ini = ""
+    php_path = users.user_home(username) / "config" / "php.ini"
+    if php_path.exists():
+        php_ini = php_path.read_text()
+    return templates.TemplateResponse(request, 
         "user/site_settings.html",
         _site_settings_ctx(request, site, php_ini, error=error, ok=ok),
     )
@@ -2254,7 +2343,7 @@ async def user_site_version_change(
     except Exception as e:
         error = str(e)
         site = sites.site_owned_by(site_id, username) or site
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/site_settings.html",
         _site_settings_ctx(request, site, php_ini, error=error, ok=ok),
     )
@@ -2275,7 +2364,7 @@ async def user_site_logs(request: Request, site_id: str):
         logs_data = site_logs.get_site_logs(site_id, username, tail=500)
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/site_logs.html",
         ctx(
             request,
@@ -2425,7 +2514,7 @@ async def user_sites_delete(
         except Exception as e:
             error = str(e)
     features = load_features()
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/sites.html",
         ctx(
             request,
@@ -2447,7 +2536,7 @@ async def user_mail(request: Request):
     username = gate["username"]
     features = load_features()
     if not features.get("mail"):
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "module_disabled.html",
             ctx(
                 request,
@@ -2459,7 +2548,7 @@ async def user_mail(request: Request):
     selected = request.query_params.get("domain") or (domains[0] if domains else "")
     if selected and selected not in domains:
         selected = domains[0] if domains else ""
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/mail.html",
         ctx(
             request,
@@ -2504,7 +2593,7 @@ async def user_mail_mailbox(
     except Exception as e:
         error = str(e)
     selected = domain.strip().lower() if domain else (domains[0] if domains else "")
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/mail.html",
         ctx(
             request,
@@ -2537,7 +2626,7 @@ async def user_mail_delete(request: Request, email: str = Form(...)):
         ok = f"Mailbox {email} deleted"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/mail.html",
         ctx(
             request,
@@ -2570,7 +2659,7 @@ async def user_mail_dkim(request: Request, domain: str = Form(...)):
         ok = "DKIM enabled — publish the TXT record below"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/mail.html",
         ctx(
             request,
@@ -2620,7 +2709,7 @@ async def user_mail_webmail_sso(request: Request, email: str = Form(...)):
         return RedirectResponse(webmail_sso.webmail_sso_url(email), status_code=303)
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/mail.html",
         ctx(
             request,
@@ -2642,7 +2731,7 @@ async def user_account(request: Request):
     if isinstance(gate, RedirectResponse):
         return gate
     user = current_user(request)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/account.html",
         ctx(request, user=user, error=None, ok=None),
     )
@@ -2679,7 +2768,7 @@ async def user_account_save(
     except Exception as e:
         error = str(e)
     user = current_user(request)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/account.html",
         ctx(request, user=user, error=error, ok=ok),
     )
@@ -2691,7 +2780,7 @@ async def user_settings(request: Request):
     if isinstance(gate, RedirectResponse):
         return gate
     meta = users.get_hosting_user(gate["username"])
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/settings.html",
         ctx(request, meta=meta, error=None, ok=None),
     )
@@ -2727,7 +2816,7 @@ async def user_settings_save(
     except Exception as e:
         error = str(e)
     meta = users.get_hosting_user(username)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/settings.html",
         ctx(request, meta=meta, error=error, ok=ok),
     )
@@ -2739,7 +2828,7 @@ async def user_plugins(request: Request):
     if isinstance(gate, RedirectResponse):
         return gate
     username = gate["username"]
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/plugins.html",
         ctx(
             request,
@@ -2763,7 +2852,7 @@ async def user_plugins_install(request: Request, name: str = Form(...)):
         ok = f"Plugin {name} installed"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/plugins.html",
         ctx(
             request,
@@ -2788,7 +2877,7 @@ async def user_plugins_run(request: Request, name: str = Form(...)):
         ok = "Plugin finished"
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/plugins.html",
         ctx(
             request,
@@ -2832,7 +2921,7 @@ async def settings_backup_save(
         ok = "Backup settings saved."
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+    return templates.TemplateResponse(request, "settings.html", _settings_ctx(request, error=error, ok=ok))
 
 
 @app.post("/settings/backup/run")
@@ -2847,7 +2936,7 @@ async def settings_backup_run(request: Request):
         request.session["dash_error"] = str(exc)
     ref = request.headers.get("referer") or "/"
     if "/settings" in ref:
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "settings.html",
             _settings_ctx(
                 request,
@@ -2872,7 +2961,7 @@ async def settings_backup_verify(request: Request, path: str = Form(...)):
             error = f"Verify failed: missing {detail.get('missing')}"
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+    return templates.TemplateResponse(request, "settings.html", _settings_ctx(request, error=error, ok=ok))
 
 
 @app.post("/settings/smarthost", response_class=HTMLResponse)
@@ -2901,7 +2990,7 @@ async def settings_smarthost_save(
         ok = "Smarthost settings saved; mail container restarted when mail is enabled."
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+    return templates.TemplateResponse(request, "settings.html", _settings_ctx(request, error=error, ok=ok))
 
 
 @app.post("/settings/totp/begin", response_class=HTMLResponse)
@@ -2911,7 +3000,7 @@ async def settings_totp_begin(request: Request):
         return gate
     pending = auth_mod.begin_admin_totp_enroll()
     request.session["totp_pending"] = pending
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "settings.html", _settings_ctx(request, totp_pending=pending, ok="Scan the URI, then confirm a code.")
     )
 
@@ -2930,7 +3019,7 @@ async def settings_totp_confirm(request: Request, code: str = Form(...)):
             error = "Invalid code; try again."
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+    return templates.TemplateResponse(request, "settings.html", _settings_ctx(request, error=error, ok=ok))
 
 
 @app.post("/settings/totp/disable", response_class=HTMLResponse)
@@ -2944,7 +3033,7 @@ async def settings_totp_disable(request: Request, password: str = Form(...)):
         ok = "Admin 2FA disabled."
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse("settings.html", _settings_ctx(request, error=error, ok=ok))
+    return templates.TemplateResponse(request, "settings.html", _settings_ctx(request, error=error, ok=ok))
 
 
 # ── File manager ───────────────────────────────────────────────────────
@@ -2976,7 +3065,7 @@ async def files_page(request: Request, path: str = ""):
         listing = files_svc.list_dir(owner, path)
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files.html",
         ctx(request, owner=owner, listing=listing, files_base="/files", error=error, ok=None),
     )
@@ -3000,7 +3089,7 @@ async def files_edit_page(request: Request, path: str = ""):
             parent = ""
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(
             request,
@@ -3033,7 +3122,7 @@ async def files_save(request: Request, path: str = Form(...), content: str = For
     parent = str(Path(path).parent)
     if parent == ".":
         parent = ""
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(request, owner=owner, editor=editor, parent=parent, files_base="/files", error=error, ok=ok),
     )
@@ -3055,7 +3144,7 @@ async def files_mkdir(request: Request, path: str = Form(""), name: str = Form(.
             listing = files_svc.list_dir(owner, path)
         except Exception:
             listing = {"rel": path, "entries": [], "parent": None}
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "files.html",
             ctx(request, owner=owner, listing=listing, files_base="/files", error=str(exc), ok=None),
         )
@@ -3084,7 +3173,7 @@ async def files_upload(request: Request):
             listing = files_svc.list_dir(owner, path)
         except Exception:
             pass
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "files.html",
             ctx(request, owner=owner, listing=listing, files_base="/files", error=str(exc), ok=None),
         )
@@ -3121,7 +3210,7 @@ async def user_files_page(request: Request, path: str = ""):
         listing = files_svc.list_dir(owner, path)
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files.html",
         ctx(request, owner=owner, listing=listing, files_base="/u/files", error=error, ok=None),
     )
@@ -3143,7 +3232,7 @@ async def user_files_edit(request: Request, path: str = ""):
             parent = ""
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(request, owner=owner, editor=editor, parent=parent, files_base="/u/files", error=error, ok=None),
     )
@@ -3166,7 +3255,7 @@ async def user_files_save(request: Request, path: str = Form(...), content: str 
     parent = str(Path(path).parent)
     if parent == ".":
         parent = ""
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(request, owner=owner, editor=editor, parent=parent, files_base="/u/files", error=error, ok=ok),
     )
@@ -3186,7 +3275,7 @@ async def user_files_mkdir(request: Request, path: str = Form(""), name: str = F
             listing = files_svc.list_dir(owner, path)
         except Exception:
             pass
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "files.html",
             ctx(request, owner=owner, listing=listing, files_base="/u/files", error=str(exc), ok=None),
         )
@@ -3213,7 +3302,7 @@ async def user_files_upload(request: Request):
             listing = files_svc.list_dir(owner, path)
         except Exception:
             pass
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "files.html",
             ctx(request, owner=owner, listing=listing, files_base="/u/files", error=str(exc), ok=None),
         )
@@ -3285,7 +3374,7 @@ def _site_files_listing_response(request, access, path: str, *, error=None, ok=N
         listing = files_svc.list_dir(owner, path, scope_rel=scope_rel)
     except Exception as exc:  # noqa: BLE001
         err = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files.html",
         ctx(
             request,
@@ -3324,7 +3413,7 @@ async def admin_site_files_edit(request: Request, site_id: str, path: str = ""):
             parent = ""
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(
             request,
@@ -3359,7 +3448,7 @@ async def admin_site_files_save(
     parent = str(Path(path).parent)
     if parent == ".":
         parent = ""
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(
             request,
@@ -3451,7 +3540,7 @@ async def user_site_files_edit(request: Request, site_id: str, path: str = ""):
             parent = ""
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(
             request,
@@ -3486,7 +3575,7 @@ async def user_site_files_save(
     parent = str(Path(path).parent)
     if parent == ".":
         parent = ""
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "files_edit.html",
         ctx(
             request,
@@ -3569,8 +3658,7 @@ async def databases_adminer(request: Request, db_id: str):
         host = adminer_svc.pick_public_host(owner)
         launch = adminer_svc.adminer_open_context(creds, host)
     except Exception as exc:  # noqa: BLE001
-        features = load_features()
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "databases.html",
             ctx(
                 request,
@@ -3581,7 +3669,7 @@ async def databases_adminer(request: Request, db_id: str):
                 database_list=databases.list_databases(owner),
             ),
         )
-    return templates.TemplateResponse("adminer_launch.html", ctx(request, launch=launch))
+    return templates.TemplateResponse(request, "adminer_launch.html", ctx(request, launch=launch))
 
 
 @app.get("/u/databases", response_class=HTMLResponse)
@@ -3590,7 +3678,7 @@ async def user_databases_page(request: Request):
     if isinstance(gate, RedirectResponse):
         return gate
     owner = current_user(request)["username"]
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/databases.html",
         ctx(request, database_list=databases.list_databases(owner), error=None),
     )
@@ -3604,7 +3692,7 @@ async def user_backups_page(request: Request):
     username = gate["username"]
     flash_ok = request.session.pop("u_backups_ok", None)
     flash_error = request.session.pop("u_backups_error", None)
-    return templates.TemplateResponse(
+    return templates.TemplateResponse(request, 
         "user/backups.html",
         ctx(
             request,
@@ -3696,11 +3784,11 @@ async def user_databases_adminer(request: Request, db_id: str):
         host = adminer_svc.pick_public_host(owner)
         launch = adminer_svc.adminer_open_context(creds, host)
     except Exception as exc:  # noqa: BLE001
-        return templates.TemplateResponse(
+        return templates.TemplateResponse(request, 
             "user/databases.html",
             ctx(request, database_list=databases.list_databases(owner), error=str(exc)),
         )
-    return templates.TemplateResponse("adminer_launch.html", ctx(request, launch=launch))
+    return templates.TemplateResponse(request, "adminer_launch.html", ctx(request, launch=launch))
 
 
 
@@ -3710,42 +3798,55 @@ async def health():
 
 
 @app.post("/webhook/git/{site_id}")
-async def git_webhook(request: Request, site_id: str):
-    """GitHub/GitLab webhook for auto-deploy on push."""
+async def git_webhook_legacy(request: Request, site_id: str):
+    """Old unauthenticated webhook path — retired.
+
+    Site ids are predictable (username__domain) and the payload controlled the
+    repository URL, so this endpoint was an unauthenticated code-execution
+    vector. Deploy webhooks must use the per-site secret URL shown in the
+    site settings page.
+    """
+    return JSONResponse(
+        {
+            "ok": False,
+            "error": "This webhook URL is retired. Copy the secret deploy URL "
+            "from the site's settings page in the panel.",
+        },
+        status_code=403,
+    )
+
+
+@app.post("/webhook/git/{site_id}/{secret}")
+async def git_webhook(request: Request, site_id: str, secret: str):
+    """Authenticated GitHub/GitLab webhook for auto-deploy on push.
+
+    The shared secret in the URL authenticates the caller; the repository
+    and branch come from the owner-controlled site configuration, never
+    from the webhook payload (which is only a trigger).
+    """
     try:
-        # Get the hosted site by ID (public, no auth required for webhook)
         site = sites.get_site(site_id)
         if not site:
-            return {"ok": False, "error": "Site not found"}, 404
+            return JSONResponse({"ok": False, "error": "Site not found"}, status_code=404)
+
+        expected = str(site.get("deploy_secret") or "")
+        if not expected or not secrets.compare_digest(expected, secret):
+            return JSONResponse({"ok": False, "error": "Invalid deploy secret"}, status_code=403)
+
+        repo_url = str(site.get("git_repo") or "").strip()
+        branch = str(site.get("git_branch") or "main").strip() or "main"
+        if not repo_url:
+            return JSONResponse(
+                {"ok": False, "error": "No git repository configured for this site"},
+                status_code=400,
+            )
 
         username = site.get("username")
-        body = await request.body()
-        headers = request.headers
-
-        # Detect platform
-        is_github = "x-github-event" in headers
-        is_gitlab = "x-gitlab-token" in headers
-
-        if not is_github and not is_gitlab:
-            return {"ok": False, "error": "Unsupported webhook"}, 400
-
-        payload = json.loads(body)
-
-        # Extract repo URL and branch
-        if is_github:
-            repo_url = payload.get("repository", {}).get("clone_url", "")
-            branch = payload.get("ref", "refs/heads/main").split("/")[-1]
-        else:  # GitLab
-            repo_url = payload.get("repository", {}).get("git_http_url", "")
-            branch = payload.get("ref", "main")
-
-        if not repo_url:
-            return {"ok": False, "error": "No repo URL in webhook"}, 400
-
         result = git_deploy.deploy_from_git_webhook(site_id, username, repo_url, branch)
-        return {"ok": result.get("ok"), "message": result.get("message")}
+        status = 200 if result.get("ok") else 500
+        return JSONResponse(result, status_code=status)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)[-200:]}, 500
+        return JSONResponse({"ok": False, "error": str(exc)[-200:]}, status_code=500)
 
 
 def _deploy(

@@ -89,6 +89,16 @@ def get_site(site_id: str) -> dict[str, Any] | None:
 def _save_site(meta: dict[str, Any]) -> None:
     (_sites_dir() / f"{meta['id']}.json").write_text(json.dumps(meta, indent=2))
 
+def update_site_meta(site_id: str, **fields: Any) -> dict[str, Any]:
+    """Merge fields into a site's metadata and persist it."""
+    site = get_site(site_id)
+    if not site:
+        raise ValueError("Site not found")
+    site.update(fields)
+    _save_site(site)
+    return site
+
+
 
 def _write_starters(
     domain_dir: Path,
@@ -629,7 +639,8 @@ def deploy_site(
 
     if features.get("dns"):
         try:
-            from . import dns as dns_svc, domains as domain_svc
+            from . import dns as dns_svc
+            from . import domains as domain_svc
 
             managed = domain_svc.owner_for_hostname(domain)
             zone = managed["domain"] if managed else domain

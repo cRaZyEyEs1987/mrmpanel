@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import secrets
-from typing import Any
 from urllib.parse import parse_qs
 
 from starlette.requests import Request
@@ -15,6 +14,11 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 SESSION_KEY = "csrf_token"
 FORM_FIELD = "csrf_token"
 HEADER_NAME = "x-csrf-token"
+
+# Bodies are buffered in memory to extract the form token — cap the buffer so
+# concurrent multipart posts cannot exhaust RAM. Must exceed the largest
+# legitimate upload (50 MB file manager cap plus multipart overhead).
+MAX_BODY_BUFFER = 64 * 1024 * 1024
 
 
 def ensure_csrf_token(request: Request) -> str:
@@ -79,11 +83,17 @@ def _forbidden(request: Request) -> Response:
     )
 
 
+class RequestEntityTooLarge(Exception):
+    pass
+
+
 async def _read_body(receive: Receive) -> bytes:
     body = b""
     while True:
         message = await receive()
         body += message.get("body", b"")
+        if len(body) > MAX_BODY_BUFFER:
+            raise RequestEntityTooLarge
         if not message.get("more_body", False):
             break
     return body
@@ -107,6 +117,12 @@ class CSRFMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Webhook endpoints are authenticated by their per-site secret, not by
+        # browser sessions — external services cannot present CSRF tokens.
+        if request.url.path.startswith("/webhook/"):
+            await self.app(scope, receive, send)
+            return
+
         expected = str(request.session.get(SESSION_KEY) or "")
         header_token = request.headers.get(HEADER_NAME)
         if _tokens_match(expected, header_token):
@@ -116,7 +132,20 @@ class CSRFMiddleware:
         content_type = request.headers.get("content-type") or ""
         ct_lower = content_type.lower()
         if "application/x-www-form-urlencoded" in ct_lower or "multipart/form-data" in ct_lower:
-            body = await _read_body(receive)
+            try:
+                declared = int(request.headers.get("content-length") or 0)
+            except ValueError:
+                declared = 0
+            if declared > MAX_BODY_BUFFER:
+                response = JSONResponse({"error": "Request body too large"}, status_code=413)
+                await response(scope, receive, send)
+                return
+            try:
+                body = await _read_body(receive)
+            except RequestEntityTooLarge:
+                response = JSONResponse({"error": "Request body too large"}, status_code=413)
+                await response(scope, receive, send)
+                return
             form_token = _csrf_from_body(body, content_type)
             if not _tokens_match(expected, form_token):
                 response = _forbidden(request)
