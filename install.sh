@@ -76,8 +76,18 @@ ensure_extract_tools() {
 }
 
 resolve_latest_tag() {
-  # Follows the releases/latest redirect: no API rate limit, works everywhere.
-  local loc
+  # Prefer the tags API: a pushed tag is enough to release — no need for a
+  # manually-created release notes page. Fall back to the releases/latest
+  # redirect (no rate limit) if the API is unavailable.
+  local tag loc
+  tag="$(curl -fsSL --connect-timeout 15 \
+    "https://api.github.com/repos/${GITHUB_REPO}/tags?per_page=100" 2>/dev/null \
+    | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\(v\?[0-9][0-9.]*[0-9]\)".*/\1/p' \
+    | sort -V | tail -1)"
+  if [[ -n "$tag" ]]; then
+    echo "$tag"
+    return 0
+  fi
   loc="$(curl -fsSI -o /dev/null -w '%{redirect_url}' --connect-timeout 15 \
     "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null || true)"
   if [[ "$loc" =~ /tag/(v?[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
