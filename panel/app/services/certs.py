@@ -143,6 +143,28 @@ def _install_root() -> Path:
 
 
 def _resolved_addresses(host: str) -> set[str]:
+    """What the internet sees for this host.
+
+    Must bypass /etc/hosts (the installer maps the server hostname to
+    127.0.0.1 locally) and any authoritative zone hosted on this very
+    machine — the question this answers is "where does the public
+    internet reach us", because that is what ACME validation uses.
+    """
+    try:
+        import dns.resolver
+
+        for ns in ("1.1.1.1", "8.8.8.8"):
+            try:
+                resolver = dns.resolver.Resolver(configure=False)
+                resolver.nameservers = [ns]
+                resolver.lifetime = 4.0
+                out = {a.to_text() for a in resolver.resolve(host, "A")}
+                if out:
+                    return out
+            except Exception:  # noqa: BLE001 — try the next resolver
+                continue
+    except ImportError:
+        pass
     try:
         return {
             item[4][0]
