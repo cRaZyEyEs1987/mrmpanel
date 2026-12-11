@@ -139,7 +139,7 @@ fetch "$ARCHIVE_URL" mrmpanel.tar.gz \
 Check the version exists: https://github.com/${GITHUB_REPO}/releases"
 
 # Sanity: the tarball must look like the mrmpanel source tree.
-if ! tar -tzf mrmpanel.tar.gz 2>/dev/null | grep -q 'scripts/install-full.sh'; then
+if ! tar -tzf mrmpanel.tar.gz 2>/dev/null | grep 'scripts/install-full.sh' >/dev/null; then
   die "Downloaded archive does not contain scripts/install-full.sh — wrong source?"
 fi
 
