@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.2"
+MRMPANEL_VERSION="0.4.3"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1337,15 +1337,6 @@ try:
     antivirus.sync_schedule()
 except Exception as exc:
     print(f"[mrmpanel] antivirus schedule skipped: {exc}")
-import os as _os
-if _os.environ.get("MRMPANEL_FEATURE_WEB") == "1":
-    try:
-        from app.services import welcome_site
-        result = welcome_site.ensure_welcome_site(_os.environ.get("MRMPANEL_HOSTNAME", ""))
-        if result:
-            print(f"[mrmpanel] welcome site ready: {result['domain']} (account: {result['username']})")
-    except Exception as exc:
-        print(f"[mrmpanel] welcome site skipped: {exc}")
 PY
   ) || warn "Could not seed hosting plans"
 
@@ -1364,6 +1355,26 @@ PY
         log "SELinux enforcing — recreating Traefik with label=disable for Docker socket access"
         docker compose --profile web up -d --force-recreate traefik >/dev/null 2>&1 || true
       fi
+
+  # Welcome site: seed after the network and containers exist (deploy needs both)
+  if [[ "$FEATURE_WEB" == "1" ]]; then
+    (
+      cd "${INSTALL_ROOT}/panel"
+      export PYTHONPATH="${INSTALL_ROOT}/panel${PYTHONPATH:+:$PYTHONPATH}"
+      export MRMPANEL_DATA="${DATA_ROOT}"
+      export MRMPANEL_FEATURES="${FEATURES_FILE}"
+      export MRMPANEL_STACKS="${INSTALL_ROOT}/stacks"
+      "${INSTALL_ROOT}/panel/.venv/bin/python" - <<PYEND || true
+from app.services import welcome_site
+try:
+    result = welcome_site.ensure_welcome_site("${SERVER_HOSTNAME}")
+    if result:
+        print(f"[mrmpanel] welcome site ready: {result['domain']} (account: {result['username']})")
+except Exception as exc:
+    print(f"[mrmpanel] welcome site skipped: {exc}")
+PYEND
+    ) || warn "welcome site seeding failed"
+  fi
     fi
   fi
   bootstrap_mail_account
