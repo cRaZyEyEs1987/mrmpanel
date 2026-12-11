@@ -41,6 +41,7 @@ def create_job(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
         "status": "queued",
         "progress": 0,
         "logs": [],
+        "seq": 0,
         "error": None,
         "result": None,
         "meta": meta,
@@ -55,14 +56,16 @@ def log(job_id: str, message: str, progress: Optional[int] = None) -> None:
     job = get_job(job_id)
     if not job:
         return
+    job["seq"] = int(job.get("seq") or 0) + 1
     job["logs"].append(
         {
+            "n": job["seq"],
             "t": time.strftime("%H:%M:%S"),
             "msg": message,
         }
     )
-    # keep last 200 lines
-    job["logs"] = job["logs"][-200:]
+    # keep last 1500 lines (full dnf/apt transactions are verbose)
+    job["logs"] = job["logs"][-1500:]
     if progress is not None:
         job["progress"] = max(0, min(100, int(progress)))
     job["status"] = "running"
@@ -109,3 +112,19 @@ def run_in_background(job_id: str, fn: Callable[[ProgressFn], dict[str, Any]]) -
             fail(job_id, str(e))
 
     threading.Thread(target=_runner, daemon=True, name=f"deploy-{job_id}").start()
+
+
+def latest_active(kind_prefix: str) -> dict[str, Any] | None:
+    """Most recent still-running job whose kind starts with kind_prefix."""
+    best = None
+    try:
+        files = sorted(_jobs_dir().glob("*.json"), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return None
+    for path in files:
+        job = get_job(path.stem)
+        if not job:
+            continue
+        if job.get("status") in {"queued", "running"} and str(job.get("kind", "")).startswith(kind_prefix):
+            best = job
+    return best

@@ -455,7 +455,7 @@ pre.code {
 }
 .deploy-overlay[hidden] { display: none !important; }
 .deploy-modal {
-  width: min(560px, 100%);
+  width: min(860px, 100%);
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -478,7 +478,8 @@ pre.code {
   transition: width 0.35s ease;
 }
 .deploy-log {
-  max-height: 220px;
+  max-height: 52vh;
+  min-height: 220px;
   overflow: auto;
   background: var(--bg);
   border: 1px solid var(--line);

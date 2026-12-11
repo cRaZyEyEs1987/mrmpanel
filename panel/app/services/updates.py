@@ -350,11 +350,37 @@ def run_os_upgrade(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
             "Dpkg::Options::=--force-confold",
             "upgrade",
         ]
-    progress(f"Running {' '.join(cmd)}…", 20)
-    proc = _run(cmd, timeout=3600)
-    out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-    for chunk in out.splitlines()[-30:]:
-        progress(chunk[:240], None)
+    progress(f"Running: {' '.join(cmd)}", 10)
+    log_dir = get_settings().data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    raw_log = log_dir / f"os-upgrade-{int(time.time())}.log"
+    lines: list[str] = []
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    with raw_log.open("w") as lf:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            lf.write(line + "\n")
+            lf.flush()
+            if not line.strip():
+                continue
+            lines.append(line)
+            # creep the bar forward so long transactions look alive;
+            # exact completion is impossible to know mid-stream
+            est = min(90, 10 + len(lines) // 15)
+            progress(line[:240], est)
+    try:
+        proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    out = "\n".join(lines)
     if proc.returncode != 0:
         raise RuntimeError(out[-800:] or f"{mgr} upgrade failed")
     progress("Host OS upgrade finished", 100)

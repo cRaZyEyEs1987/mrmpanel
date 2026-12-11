@@ -33,11 +33,16 @@
 
   function appendLogs(overlay, logs, seen) {
     var log = overlay.querySelector(".deploy-log");
-    for (var i = seen; i < logs.length; i++) {
-      log.textContent += "[" + logs[i].t + "] " + logs[i].msg + "\n";
+    var last = seen;
+    for (var i = 0; i < logs.length; i++) {
+      var n = typeof logs[i].n === "number" ? logs[i].n : i + 1;
+      if (n > last) {
+        log.textContent += "[" + logs[i].t + "] " + logs[i].msg + "\n";
+        last = n;
+      }
     }
     log.scrollTop = log.scrollHeight;
-    return logs.length;
+    return last;
   }
 
   function poll(overlay, jobId, seen) {
@@ -95,7 +100,21 @@
       });
   }
 
+  function resumeActive() {
+    fetch("/api/updates/active", { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data.active || !data.job_id) return;
+        var title = data.kind === "panel_upgrade" ? "mrmpanel upgrade" : "Host OS updates";
+        var overlay = makeOverlay(title + " (running)");
+        overlay.hidden = false;
+        poll(overlay, data.job_id, 0);
+      })
+      .catch(function () {});
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    resumeActive();
     var osBtn = document.querySelector("[data-os-upgrade]");
     if (osBtn) {
       osBtn.addEventListener("click", function () {

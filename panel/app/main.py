@@ -428,6 +428,17 @@ async def api_updates_job(request: Request, job_id: str):
     return job
 
 
+@app.get("/api/updates/active")
+async def api_updates_active(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return {"error": "unauthorized"}
+    job = deploy_jobs.latest_active("os_upgrade") or deploy_jobs.latest_active("panel_upgrade")
+    if not job:
+        return {"active": False}
+    return {"active": True, "job_id": job["id"], "kind": job.get("kind")}
+
+
 @app.post("/services/sites/{site_id}/{action}")
 async def site_service_control(request: Request, site_id: str, action: str):
     gate = require_admin(request)
