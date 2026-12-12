@@ -103,7 +103,7 @@ def ensure_welcome_site(server_hostname: str, *, username: str = "admin") -> dic
     Idempotent and non-fatal by design: existing users/sites are reused,
     and callers should treat exceptions as warnings, never install failures.
     """
-    from . import users, sites
+    from . import sites, users
 
     domain = base_domain_from_hostname(server_hostname)
     if not domain:
