@@ -271,3 +271,16 @@ def test_server_zone_omits_mail_records_when_mail_disabled(monkeypatch):
     _, rrsets = captured[0]
     assert not [r for r in rrsets if r["type"] == "MX"]
     assert not [r for r in rrsets if r["type"] == "TXT"]
+
+def test_zone_record_rows_short_names():
+    """Rows carry a friendly short name: @ at apex, relative label inside the zone."""
+    from panel.app.services.dns import short_record_name
+
+    assert short_record_name("example.com", "example.com") == "@"
+    assert short_record_name("example.com", "www.example.com") == "www"
+    assert short_record_name("example.com", "mail.example.com") == "mail"
+    assert short_record_name("example.com", "a.b.example.com") == "a.b"
+    # names outside the zone render as-is
+    assert short_record_name("example.com", "other.net") == "other.net"
+    # trailing dots are normalised away
+    assert short_record_name("example.com", "www.example.com.") == "www"

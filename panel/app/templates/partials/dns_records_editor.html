@@ -5,8 +5,8 @@
     <div>
       <h2>DNS records</h2>
       <p class="muted">
-        Edit A/AAAA/CNAME/TXT and similar for this zone.
-        Mail records (MX, SPF, DKIM, DMARC), zone NS/SOA, and ns1/ns2 glue stay locked — use panel mail security or Settings for those.
+        One row per record. Click <strong>Edit</strong> on a record to change its value or TTL.
+        Mail records (MX, SPF, DKIM, DMARC), zone NS/SOA, and ns1/ns2 glue are managed by the panel — use mail security or Settings for those.
       </p>
     </div>
     <form method="get" action="{{ records_action_base }}">
@@ -30,13 +30,26 @@
     server hosts the zone.
   </p>
   {% else %}
-  <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records" class="grid-form dns-add-form">
+  <details class="dns-type-legend">
+    <summary>What do the record types mean?</summary>
+    <dl>
+      <div><dt><span class="pill type-badge type-a">A</span></dt><dd>Points a name at an IPv4 address, like <code>203.0.113.10</code>. The most common record — this is how a website is reached.</dd></div>
+      <div><dt><span class="pill type-badge type-aaaa">AAAA</span></dt><dd>Same as A, but for an IPv6 address.</dd></div>
+      <div><dt><span class="pill type-badge type-cname">CNAME</span></dt><dd>Makes a name an alias of another name — it follows wherever the target points.</dd></div>
+      <div><dt><span class="pill type-badge type-txt">TXT</span></dt><dd>Free-form text, usually verification tokens or mail policy (SPF). Often requested by services like Google to prove ownership.</dd></div>
+      <div><dt><span class="pill type-badge type-srv">SRV</span></dt><dd>Locates a service: priority, weight, port and target host. Rarely needed unless a service asks for one.</dd></div>
+      <div><dt><span class="pill type-badge type-caa">CAA</span></dt><dd>Controls which certificate authorities may issue certificates for this domain.</dd></div>
+    </dl>
+  </details>
+
+  <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records" class="dns-add-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <h3>Add record</h3>
-    <label>Name
-      <input name="name" placeholder="@ or www" autocomplete="off">
+    <label class="f-name">Name
+      <input name="name" placeholder="@ or a subdomain like www" autocomplete="off">
+      <span class="field-hint">Use <code>@</code> for {{ record_domain }} itself, or just the part in front — <code>www</code> becomes <code>www.{{ record_domain }}</code>.</span>
     </label>
-    <label>Type
+    <label class="f-type">Type
       <select name="rtype">
         <option value="A">A</option>
         <option value="AAAA">AAAA</option>
@@ -45,44 +58,69 @@
         <option value="SRV">SRV</option>
         <option value="CAA">CAA</option>
       </select>
+      <span class="field-hint dns-type-hint">IPv4 address, e.g. 203.0.113.10</span>
     </label>
-    <label>TTL
+    <label class="f-ttl">TTL
       <input name="ttl" type="number" min="60" max="86400" value="3600">
+      <span class="field-hint">Seconds other servers may cache this. 3600 = 1 hour.</span>
     </label>
-    <label>Value
-      <input name="value" required placeholder="203.0.113.10 or target hostname" autocomplete="off">
+    <label class="f-value">Value
+      <input name="value" required placeholder="203.0.113.10" autocomplete="off" class="dns-value-input">
+      <span class="field-hint">&nbsp;</span>
     </label>
     <button type="submit">Add record</button>
   </form>
 
-  <table class="data">
+  <table class="data dns-record-table">
     <thead><tr><th>Name</th><th>Type</th><th>TTL</th><th>Value</th><th></th></tr></thead>
     <tbody>
     {% for record in dns_record_rows %}
-      <tr class="{% if record.locked %}record-locked{% endif %}">
-        <td><code>{{ record.name }}</code></td>
-        <td>{{ record.type }}</td>
-        <td>{{ record.ttl }}</td>
-        <td class="record-value">
+      {% set apex = record.short_name == '@' %}
+      <tr class="dns-row{% if record.locked %} record-locked{% endif %}">
+        <td class="rec-name">
+          {% if apex %}
+          <code class="rec-short">@</code>
+          <span class="muted tiny rec-fqdn">{{ record_domain }} itself</span>
+          {% elif record.short_name != record.name %}
+          <code class="rec-short">{{ record.short_name }}</code>
+          <span class="muted tiny rec-fqdn">{{ record.name }}</span>
+          {% else %}
+          <code class="rec-short">{{ record.name }}</code>
+          {% endif %}
+        </td>
+        <td class="rec-type">
+          {% set type_tips = {
+            'A': 'Points this name at an IPv4 address',
+            'AAAA': 'Points this name at an IPv6 address',
+            'CNAME': 'Alias of another name',
+            'TXT': 'Text data — verification tokens or mail policy',
+            'MX': 'Mail servers for this domain — panel managed',
+            'NS': 'Nameservers for this zone — panel managed',
+            'SOA': 'Zone authority record — panel managed',
+            'SRV': 'Service locator: priority, weight, port, target',
+            'CAA': 'Which certificate authorities may issue for this domain'
+          } %}
+          <span class="pill type-badge type-{{ record.type|lower }}" title="{{ type_tips.get(record.type, record.type + ' record') }}">{{ record.type }}</span>
+        </td>
+        <td class="rec-ttl">
+          <span class="rec-view" title="Seconds other servers cache this record">{{ record.ttl }}</span>
+        </td>
+        <td class="rec-value">
+          <code class="rec-view rec-value-text">{{ record.value }}</code>
+        </td>
+        <td class="row-actions">
           {% if record.locked %}
-          <code title="{{ record.lock_reason }}">{{ record.value }}</code>
-          <span class="pill" title="{{ record.lock_reason }}">locked</span>
+          <span class="pill pill-panel" title="{{ record.lock_reason }}">panel-managed</span>
           {% else %}
           <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records/update" class="dns-edit-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="name" value="{{ record.name }}">
             <input type="hidden" name="rtype" value="{{ record.type }}">
             <input type="hidden" name="old_value" value="{{ record.value }}">
-            <input type="number" name="ttl" min="60" max="86400" value="{{ record.ttl }}" aria-label="TTL">
-            <input type="text" name="value" value="{{ record.value }}" required aria-label="Value">
-            <button type="submit">Save</button>
+            <button type="button" class="dns-edit-toggle">Edit</button>
+            <button type="submit" class="dns-save-btn" hidden>Save</button>
+            <button type="button" class="dns-cancel-btn" hidden>Cancel</button>
           </form>
-          {% endif %}
-        </td>
-        <td class="row-actions">
-          {% if record.locked %}
-          <span class="muted tiny" title="{{ record.lock_reason }}">panel only</span>
-          {% else %}
           <form method="post" action="{{ records_action_base }}/{{ record_domain }}/records/delete"
                 class="dns-delete-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

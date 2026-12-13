@@ -378,11 +378,50 @@ table.data tr:last-child td { border-bottom: none; }
 .records-head h2 { margin-bottom: 0.25rem; }
 .records-head form { min-width: 16rem; }
 .records-head select { width: 100%; }
-.record-value {
-  max-width: 34rem;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+/* ----- DNS records editor ----- */
+.dns-type-legend {
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 0.85rem;
 }
+.dns-type-legend summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.dns-type-legend dl { margin: 0.75rem 0 0.25rem; }
+.dns-type-legend dl > div {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  margin-bottom: 0.45rem;
+}
+.dns-type-legend dt { flex: 0 0 4.5rem; }
+.dns-type-legend dd { margin: 0; color: var(--muted); font-size: 0.85rem; }
+
+.field-hint {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.2rem;
+  font-weight: normal;
+}
+
+.type-badge {
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: help;
+}
+.type-a     { background: rgba(46, 204, 113, 0.18); color: #2ecc71; }
+.type-aaaa  { background: rgba(26, 188, 156, 0.18); color: #1abc9c; }
+.type-cname { background: rgba(52, 152, 219, 0.18); color: #3498db; }
+.type-txt   { background: rgba(155, 89, 182, 0.18); color: #9b59b6; }
+.type-mx    { background: rgba(230, 126, 34, 0.18); color: #e67e22; }
+.type-srv   { background: rgba(241, 196, 15, 0.18); color: #b8a000; }
+.type-caa   { background: rgba(231, 76, 60, 0.18); color: #e74c3c; }
+.type-ns, .type-soa { background: rgba(149, 165, 166, 0.18); color: #95a5a6; }
+
 .record-locked {
   opacity: 0.72;
   background: rgba(0, 0, 0, 0.12);
@@ -390,27 +429,70 @@ table.data tr:last-child td { border-bottom: none; }
 .record-locked td {
   color: var(--muted);
 }
+
+.pill-panel {
+  background: rgba(149, 165, 166, 0.15);
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: help;
+}
+
+.dns-record-table td { vertical-align: top; }
+.rec-name .rec-short { font-size: 0.95rem; font-weight: 600; }
+.rec-name .rec-fqdn { display: block; font-size: 0.72rem; overflow-wrap: anywhere; }
+.rec-value-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.rec-value { max-width: 30rem; }
+.rec-ttl { white-space: nowrap; }
+
+.dns-row .dns-inline-ttl,
+.dns-row .dns-inline-value { display: none; }
+.dns-row.editing .rec-view { display: none; }
+.dns-row.editing .dns-inline-ttl,
+.dns-row.editing .dns-inline-value { display: inline-block; }
+.dns-inline-ttl { width: 5.5rem; }
+.dns-inline-value { width: 100%; box-sizing: border-box; }
+
+.dns-edit-form { display: inline-flex; gap: 0.4rem; align-items: center; }
+.dns-row.editing .dns-edit-toggle { display: none; }
+.dns-row.editing .dns-delete-form { display: none; }
+.dns-delete-form { display: inline-flex; }
+.dns-row .row-actions { white-space: nowrap; }
+.dns-row .row-actions form { display: inline-flex; }
+
 .dns-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.85rem 1rem;
   margin-bottom: 1.25rem;
-  padding-bottom: 1rem;
+  padding-bottom: 1.25rem;
   border-bottom: 1px solid var(--line);
 }
 .dns-add-form h3 {
-  margin: 0 0 0.75rem;
+  flex: 0 0 100%;
+  margin: 0;
   font-size: 0.95rem;
 }
-.dns-edit-form {
+.dns-add-form label {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  align-items: center;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  font-size: 0.85rem;
 }
-.dns-edit-form input[type="text"] {
-  min-width: 12rem;
-  flex: 1 1 12rem;
-}
-.dns-edit-form input[type="number"] {
-  width: 5.5rem;
+.dns-add-form label input,
+.dns-add-form label select { width: 100%; box-sizing: border-box; }
+.dns-add-form .f-name  { flex: 1 1 14rem; }
+.dns-add-form .f-type  { flex: 0 1 8rem; }
+.dns-add-form .f-ttl   { flex: 0 1 7rem; }
+.dns-add-form .f-value { flex: 2 1 18rem; }
+.dns-add-form button[type="submit"] {
+  flex: 0 0 auto;
+  align-self: flex-end;
+  margin-bottom: 1.45rem;
 }
 
 pre.code {

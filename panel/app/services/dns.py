@@ -428,6 +428,18 @@ def zone_records(zone: str) -> dict[str, dict[str, list[str]]]:
     return out
 
 
+
+def short_record_name(zone: str, name: str) -> str:
+    """Friendly record label: @ at the apex, the leading labels inside the zone."""
+    zone = (zone or "").strip().rstrip(".").lower()
+    name = (name or "").strip().rstrip(".").lower()
+    if name == zone:
+        return "@"
+    if zone and name.endswith(f".{zone}"):
+        return name[: -(len(zone) + 1)]
+    return name
+
+
 def zone_record_rows(zone: str) -> list[dict[str, Any]]:
     """Return every enabled PowerDNS record with its name, type, TTL, and value."""
     zone = zone.strip().rstrip(".").lower()
@@ -458,6 +470,7 @@ def zone_record_rows(zone: str) -> list[dict[str, Any]]:
                 rows.append(
                     {
                         "name": name,
+                        "short_name": short_record_name(zone, name),
                         "type": rtype,
                         "ttl": ttl,
                         "value": display,
