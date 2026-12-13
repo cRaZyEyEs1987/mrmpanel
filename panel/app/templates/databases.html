@@ -49,7 +49,7 @@ Pass:   {{ created.db_password }}</pre>
       <td>{{ db.db_user }}</td>
       <td>{{ db.site or 'Standalone' }}</td>
       <td>
-        <form method="post" action="/databases/{{ db.id }}/adminer">
+        <form method="post" action="/databases/{{ db.id }}/adminer" target="_blank" rel="noopener">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn-muted">Open Adminer</button>
         </form>
