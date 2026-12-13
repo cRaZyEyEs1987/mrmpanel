@@ -199,17 +199,19 @@
     <label class="checkbox-row"><input type="checkbox" name="weekly" value="1" {% if schedule.weekly %}checked{% endif %}> <span><strong>Weekly</strong> — every 7 days</span></label>
     <label class="checkbox-row"><input type="checkbox" name="monthly" value="1" {% if schedule.monthly %}checked{% endif %}> <span><strong>Monthly</strong> — every 30 days</span></label>
     <label style="flex-basis:100%">Where scheduled backups go
-      <select name="destination">
+      <select name="destination" id="sched-dest">
         <option value="local" {% if not schedule.destination or schedule.destination == 'local' %}selected{% endif %}>Store on this server</option>
         <option value="ssh" {% if schedule.destination == 'ssh' %}selected{% endif %}>Send to another server via SSH</option>
         <option value="ftp" {% if schedule.destination == 'ftp' %}selected{% endif %}>Send to an FTP server</option>
       </select>
     </label>
+    <span id="sched-remote" style="display:contents">
     <label>Remote host<input name="host" value="{{ schedule.host or '' }}" placeholder="backup.example.com"></label>
     <label>Port<input name="port" value="{{ schedule.port or '' }}" placeholder="22 / 21"></label>
     <label>Username<input name="remote_username" value="{{ schedule.username or '' }}" autocomplete="off"></label>
     <label>Password<input name="remote_password" type="password" value="{{ schedule.password or '' }}" autocomplete="new-password"></label>
     <label>Remote folder<input name="remote_path" value="{{ schedule.path or '' }}" placeholder="optional"></label>
+    </span>
     <button type="submit" style="align-self:end">Save schedule</button>
   </form>
 
@@ -249,6 +251,17 @@
 
 <script>
 {% if job_list and job_list[0].status == 'running' %}setTimeout(function(){ location.reload(); }, 5000);{% endif %}
+(function () {
+  var dest = document.getElementById("sched-dest");
+  var rem = document.getElementById("sched-remote");
+  if (dest && rem) {
+    var toggle = function () {
+      rem.style.display = dest.value === "local" ? "none" : "contents";
+    };
+    dest.addEventListener("change", toggle);
+    toggle();
+  }
+})();
 (function () {
   // cascade: picking a domain filters the site list to that domain's sites
   var domainSelect = document.getElementById("backup-domain-select");
