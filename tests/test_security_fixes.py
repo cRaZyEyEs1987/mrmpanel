@@ -284,3 +284,91 @@ def test_zone_record_rows_short_names():
     assert short_record_name("example.com", "other.net") == "other.net"
     # trailing dots are normalised away
     assert short_record_name("example.com", "www.example.com.") == "www"
+
+
+def test_provision_mail_security_fills_gaps(monkeypatch):
+    """Auto-provisioning publishes DKIM/DMARC/MX/SPF for a fresh hosted domain."""
+    from panel.app.services import mail
+
+    published = []
+    monkeypatch.setattr(mail, "load_features", lambda: {
+        "mail": True, "dns": True, "hostname": "server1.example.com",
+        "public_ip": "203.0.113.5",
+    })
+    monkeypatch.setattr(mail, "enable_dkim", lambda domain: 'v=DKIM1; k=rsa; p=TESTKEY"')
+
+    import panel.app.services.dns as dns_svc
+    monkeypatch.setattr(dns_svc, "zone_exists", lambda zone: True)
+    monkeypatch.setattr(dns_svc, "zone_record_rows", lambda zone: [])
+    monkeypatch.setattr(dns_svc, "ensure_mx_record", lambda z, h: published.append(("MX", z)))
+    monkeypatch.setattr(
+        dns_svc, "upsert_txt_record",
+        lambda z, n, v, p: published.append(("TXT", n, v)),
+    )
+
+    actions = mail.provision_domain_mail_security("example.com")
+    assert ("MX", "example.com") in published
+    assert any(p[1] == "_dmarc.example.com" for p in published if p[0] == "TXT")
+    assert any("mail._domainkey" in str(p[1]) for p in published if p[0] == "TXT")
+    assert any("DKIM" in a for a in actions)
+    assert any("DMARC" in a for a in actions)
+
+
+def test_provision_mail_security_never_clobbers(monkeypatch):
+    """Existing MX/SPF/DKIM/DMARC records survive auto-provisioning untouched."""
+    from panel.app.services import mail
+
+    published = []
+    monkeypatch.setattr(mail, "load_features", lambda: {
+        "mail": True, "dns": True, "hostname": "server1.example.com",
+        "public_ip": "203.0.113.5",
+    })
+    monkeypatch.setattr(mail, "enable_dkim", lambda domain: 'v=DKIM1; k=rsa; p=TESTKEY"')
+
+    import panel.app.services.dns as dns_svc
+    monkeypatch.setattr(dns_svc, "zone_exists", lambda zone: True)
+    existing = [
+        {"name": "example.com", "type": "MX", "ttl": 3600, "value": "10 mail.custom.net.", "locked": False, "lock_reason": "", "short_name": "@", "raw_value": ""},
+        {"name": "example.com", "type": "TXT", "ttl": 3600, "value": "v=spf1 include:custom ~all", "locked": False, "lock_reason": "", "short_name": "@", "raw_value": ""},
+        {"name": "mail._domainkey.example.com", "type": "TXT", "ttl": 3600, "value": "v=DKIM1; k=rsa; p=EXISTING", "locked": False, "lock_reason": "", "short_name": "mail._domainkey", "raw_value": ""},
+        {"name": "_dmarc.example.com", "type": "TXT", "ttl": 3600, "value": "v=DMARC1; p=reject", "locked": False, "lock_reason": "", "short_name": "_dmarc", "raw_value": ""},
+    ]
+    monkeypatch.setattr(dns_svc, "zone_record_rows", lambda zone: existing)
+    monkeypatch.setattr(dns_svc, "ensure_mx_record", lambda z, h: published.append(("MX", z)))
+    monkeypatch.setattr(
+        dns_svc, "upsert_txt_record",
+        lambda z, n, v, p: published.append(("TXT", n, v)),
+    )
+
+    mail.provision_domain_mail_security("example.com")
+    assert published == [], f"must not publish over existing records: {published}"
+
+
+def test_provision_mail_security_external_zone(monkeypatch):
+    """With external DNS, keys are still generated but nothing is published."""
+    from panel.app.services import mail
+
+    monkeypatch.setattr(mail, "load_features", lambda: {
+        "mail": True, "dns": True, "hostname": "server1.example.com",
+        "public_ip": "203.0.113.5",
+    })
+    monkeypatch.setattr(mail, "enable_dkim", lambda domain: 'v=DKIM1; k=rsa; p=TESTKEY"')
+
+    import panel.app.services.dns as dns_svc
+    monkeypatch.setattr(dns_svc, "zone_exists", lambda zone: False)
+
+    def boom(*a, **k):
+        raise AssertionError("must not touch DNS for external zones")
+
+    monkeypatch.setattr(dns_svc, "upsert_txt_record", boom)
+    monkeypatch.setattr(dns_svc, "ensure_mx_record", boom)
+    actions = mail.provision_domain_mail_security("example.com")
+    assert any("external DNS" in a for a in actions)
+
+
+def test_provision_mail_security_no_mail_feature(monkeypatch):
+    """No-op when mail is not installed."""
+    from panel.app.services import mail
+
+    monkeypatch.setattr(mail, "load_features", lambda: {"mail": False})
+    assert mail.provision_domain_mail_security("example.com") == []

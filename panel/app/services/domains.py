@@ -212,6 +212,18 @@ def add_domain(
             meta["dns_zone"] = "warning"
             meta["dns_error"] = str(exc)
         _save(meta)
+    if features.get("mail"):
+        try:
+            from . import mail
+
+            actions = mail.provision_domain_mail_security(name)
+            notes = [line for line in actions if "failed" in line or "deferred" in line]
+            if notes:
+                meta["mail_security_warning"] = "; ".join(notes)
+                _save(meta)
+        except Exception as exc:
+            meta["mail_security_warning"] = str(exc)
+            _save(meta)
     if features.get("web") and features.get("mail"):
         try:
             from . import webmail

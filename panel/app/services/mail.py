@@ -747,6 +747,101 @@ def attach_mail_security_status(
     return out
 
 
+def provision_domain_mail_security(
+    domain: str,
+    *,
+    dmarc_policy: str | None = None,
+) -> list[str]:
+    """Configure DKIM/DMARC (and missing MX/SPF) for a domain automatically.
+
+    Runs when a domain is created and at install/upgrade time, so hosted
+    domains are correct-by-default instead of needing a manual repair pass.
+    Conservative and idempotent: records that already exist in the zone are
+    never replaced, so deliberate operator customisations survive. Problems
+    are returned as action lines rather than raised — domain creation must
+    not fail because a mail container is still starting.
+    """
+    features = load_features()
+    if not features.get("mail"):
+        return []
+    domain = (domain or "").strip().rstrip(".").lower()
+    if not domain:
+        return []
+    policy = dmarc_policy or str(features.get("mail_dmarc_policy") or "quarantine")
+    if policy not in {"none", "quarantine", "reject"}:
+        policy = "quarantine"
+
+    from . import dns as dns_service
+
+    actions: list[str] = []
+    local_zone = bool(features.get("dns") and dns_service.zone_exists(domain))
+
+    existing: list[dict[str, Any]] = []
+    if local_zone:
+        try:
+            existing = dns_service.zone_record_rows(domain)
+        except Exception as exc:  # noqa: BLE001
+            actions.append(f"could not read zone records: {exc}")
+            local_zone = False
+
+    def _has(name_suffix: str, rtype: str, prefix: str | None = None) -> bool:
+        want = f"{name_suffix}.{domain}" if name_suffix else domain
+        for row in existing:
+            if row["name"] != want or row["type"] != rtype:
+                continue
+            if prefix is None or row["value"].lower().startswith(prefix):
+                return True
+        return False
+
+    hostname = str(features.get("hostname") or "").strip().rstrip(".")
+    public_ip = str(features.get("public_ip") or "").strip()
+
+    if local_zone:
+        if not _has("", "MX"):
+            try:
+                dns_service.ensure_mx_record(domain, hostname)
+                actions.append(f"MX published: {domain} MX 10 {hostname}.")
+            except Exception as exc:  # noqa: BLE001
+                actions.append(f"MX publish failed: {exc}")
+        if not _has("", "TXT", "v=spf1"):
+            spf_value = f"v=spf1 mx a:{hostname} ip4:{public_ip} ~all"
+            try:
+                dns_service.upsert_txt_record(domain, domain, spf_value, "v=spf1")
+                actions.append("SPF published")
+            except Exception as exc:  # noqa: BLE001
+                actions.append(f"SPF publish failed: {exc}")
+
+    # DKIM keys live in the mail container, independent of who hosts DNS
+    key_text = ""
+    try:
+        key_text = enable_dkim(domain)
+    except Exception as exc:  # noqa: BLE001
+        actions.append(f"DKIM key generation deferred: {exc}")
+    value = _dkim_value(key_text)
+    if value and local_zone and not _has("mail._domainkey", "TXT", "v=dkim1"):
+        try:
+            dns_service.upsert_txt_record(
+                domain, f"mail._domainkey.{domain}", value, "v=dkim1"
+            )
+            actions.append("DKIM key generated and published")
+        except Exception as exc:  # noqa: BLE001
+            actions.append(f"DKIM publish failed: {exc}")
+    elif value and not local_zone:
+        actions.append("DKIM key generated; publish the record in external DNS")
+
+    if local_zone and not _has("_dmarc", "TXT", "v=dmarc1"):
+        dmarc_value = f"v=DMARC1; p={policy}; pct=100; rua=mailto:dmarc@{domain}"
+        try:
+            dns_service.upsert_txt_record(
+                domain, f"_dmarc.{domain}", dmarc_value, "v=dmarc1"
+            )
+            actions.append(f"DMARC published (p={policy})")
+        except Exception as exc:  # noqa: BLE001
+            actions.append(f"DMARC publish failed: {exc}")
+
+    return actions
+
+
 def configure_mail_security(
     domain_names: list[str],
     *,

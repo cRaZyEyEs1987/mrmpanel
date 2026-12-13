@@ -1132,6 +1132,54 @@ PY
   fi
 }
 
+bootstrap_mail_security() {
+  [[ "$FEATURE_MAIL" == "1" && "$FEATURE_DNS" == "1" ]] || return 0
+  [[ -x "${INSTALL_ROOT}/panel/.venv/bin/python" ]] || return 0
+  # docker-mailserver can still be initialising right after compose up; retry.
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if MRMPANEL_DATA="$DATA_ROOT" MRMPANEL_FEATURES="$FEATURES_FILE" \
+      "${INSTALL_ROOT}/panel/.venv/bin/python" - <<'PY' 2>/dev/null
+import sys
+from app.config import load_features
+from app.services import mail, domains as domains_svc
+
+features = load_features()
+hostname = str(features.get("hostname") or "").strip().rstrip(".")
+targets = []
+if hostname.count(".") >= 2:
+    targets.append(hostname.split(".", 1)[1])
+elif hostname.count(".") == 1:
+    targets.append(hostname)
+try:
+    for row in domains_svc.list_domains():
+        targets.append(str(row.get("domain") or ""))
+except Exception:
+    pass
+
+deferred = False
+for target in sorted(set(t for t in targets if t)):
+    try:
+        lines = mail.provision_domain_mail_security(target)
+    except Exception as exc:
+        print(f"[mrmpanel] mail security for {target} deferred: {exc}")
+        deferred = True
+        continue
+    for line in lines:
+        print(f"[mrmpanel] {target}: {line}")
+    if any("deferred" in line for line in lines):
+        deferred = True
+sys.exit(1 if deferred else 0)
+PY
+    then
+      log "Mail security (DKIM/DMARC) provisioned"
+      return 0
+    fi
+    sleep 5
+  done
+  warn "Mail security auto-provisioning deferred — mail container not ready; use Settings mail security to finish"
+}
+
 prepare_mail_tls() {
   [[ "$FEATURE_MAIL" == "1" ]] || return 0
   local dir="${DATA_ROOT}/mail/config/ssl"
@@ -1387,6 +1435,7 @@ PYEND
       cd "${INSTALL_ROOT}/panel"
       export PYTHONPATH="${INSTALL_ROOT}/panel${PYTHONPATH:+:$PYTHONPATH}"
       bootstrap_dns_zone
+      bootstrap_mail_security
     )
   fi
 }
