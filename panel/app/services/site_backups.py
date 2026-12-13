@@ -1015,7 +1015,18 @@ def get_schedule(username: str) -> dict[str, Any]:
 def save_schedule(username: str, sched: dict[str, Any]) -> None:
     clean = {k: bool(sched.get(k)) for k in ("daily", "weekly", "monthly")}
     clean["enabled"] = any(clean.values())
-    (_schedules_path() / f"{username}.json").write_text(json.dumps(clean, indent=2))
+    dest = str(sched.get("destination") or "local")
+    clean["destination"] = dest if dest in {"local", "ssh", "ftp"} else "local"
+    for key in ("host", "port", "username", "password", "path"):
+        val = str(sched.get(key) or "").strip()
+        if val:
+            clean[key] = val
+    path = _schedules_path() / f"{username}.json"
+    path.write_text(json.dumps(clean, indent=2))
+    try:
+        path.chmod(0o600)  # may hold remote credentials
+    except OSError:
+        pass
 
 
 def run_due_schedules() -> list[str]:
@@ -1050,10 +1061,32 @@ def run_due_schedules() -> list[str]:
             if now - newest < period:
                 continue
             try:
+                def _run_scheduled(u=username, k=kind, sc=sched):
+                    result = create_account_backup(u, schedule=k)
+                    dest = str(sc.get("destination") or "local")
+                    if dest in {"ssh", "ftp"} and sc.get("host"):
+                        archive = Path(str(result.get("path") or ""))
+                        try:
+                            port = int(sc.get("port") or (22 if dest == "ssh" else 21))
+                        except ValueError:
+                            port = 22 if dest == "ssh" else 21
+                        push = (
+                            push_archive_ssh if dest == "ssh" else push_archive_ftp
+                        )(
+                            archive,
+                            host=str(sc.get("host")),
+                            port=port,
+                            username=str(sc.get("username") or ""),
+                            password=str(sc.get("password") or ""),
+                            remote_path=str(sc.get("path") or ""),
+                        )
+                        result["name"] = str(result.get("name")) + " → " + str(push.get("dest"))
+                    return result
+
                 start_backup_job(
                     username,
                     f"scheduled-{kind}",
-                    lambda u=username, k=kind: create_account_backup(u, schedule=k),
+                    _run_scheduled,
                     f"scheduled {kind} account backup",
                 )
                 notes.append(f"{username}: {kind} backup started")

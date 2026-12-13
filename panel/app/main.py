@@ -3921,25 +3921,25 @@ async def admin_backups_restore(request: Request, name: str = Form("")):
 
 
 @app.post("/u/backups/schedule")
-async def user_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form("")):
+async def user_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form(""), destination: str = Form("local"), host: str = Form(""), port: str = Form(""), remote_username: str = Form(""), remote_password: str = Form(""), remote_path: str = Form("")):
     gate = require_hosting_user(request)
     if isinstance(gate, RedirectResponse):
         return gate
-    site_backups.save_schedule(gate["username"], {"daily": daily, "weekly": weekly, "monthly": monthly})
+    site_backups.save_schedule(gate["username"], {"daily": daily, "weekly": weekly, "monthly": monthly, "destination": destination, "host": host, "port": port, "username": remote_username, "password": remote_password, "path": remote_path})
     on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
     request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
     return RedirectResponse("/u/backups", status_code=303)
 
 
 @app.post("/backups/schedule")
-async def admin_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form("")):
+async def admin_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form(""), destination: str = Form("local"), host: str = Form(""), port: str = Form(""), remote_username: str = Form(""), remote_password: str = Form(""), remote_path: str = Form("")):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
     username = selected_admin_user(request)
     if not username:
         return RedirectResponse("/users", status_code=303)
-    site_backups.save_schedule(username, {"daily": daily, "weekly": weekly, "monthly": monthly})
+    site_backups.save_schedule(username, {"daily": daily, "weekly": weekly, "monthly": monthly, "destination": destination, "host": host, "port": port, "username": remote_username, "password": remote_password, "path": remote_path})
     on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
     request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
     return RedirectResponse("/backups", status_code=303)
