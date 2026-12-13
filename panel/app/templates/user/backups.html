@@ -111,7 +111,7 @@
 
     <button type="submit" class="backup-submit">Create backup</button>
   </form>
-  <p class="muted tiny" style="margin-top:0.5rem">Keeps the last {{ keep_per_site }} backups per site.</p>
+  <p class="muted tiny" style="margin-top:0.5rem">Keeps the last {{ keep_per_site }} backups per site. Backups expire after 7 days and are removed automatically — download any you want to keep longer. Every backup is verified as soon as it is created.</p>
   {% endif %}
 </section>
 
@@ -125,6 +125,8 @@
           <th>Contents</th>
           <th>Database</th>
           <th>Size</th>
+          <th>Integrity</th>
+          <th>Expires</th>
           <th></th>
         </tr>
       </thead>
@@ -141,8 +143,24 @@
           </td>
           <td>{% if b.has_database %}{{ b.db_engine or 'yes' }}{% elif b.kind == 'account' %}included{% else %}—{% endif %}</td>
           <td>{% if b.size %}{{ (b.size / 1048576)|round(1) }} MB{% else %}—{% endif %}</td>
+          <td>
+            {% if b.verify and b.verify.ok %}
+              <span class="pill ok" title="Archive fully read and checked on {{ b.verify.verified_at }} — {{ b.verify.file_count }} files intact">✓ verified</span>
+            {% elif b.verify and b.verify.error %}
+              <span class="pill bad" title="{{ b.verify.error }}">✗ corrupt</span>
+            {% else %}
+              <span class="pill" title="Not yet verified">unverified</span>
+            {% endif %}
+          </td>
+          <td class="muted" title="Backups are kept for 7 days, then removed automatically">
+            {% if b.expires_in_days > 1 %}{{ b.expires_in_days }} days{% elif b.expires_in_days == 1 %}tomorrow{% else %}today{% endif %}
+          </td>
           <td class="row-actions">
             <a href="/u/backups/download/{{ b.name }}">Download</a>
+            <form method="post" action="/u/backups/verify/{{ b.name }}" style="display:inline" title="Re-read this archive end to end and check it">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn-muted">Verify</button>
+            </form>
             {% if b.kind != 'account' %}
             <form method="post" action="/u/backups/restore" style="display:inline" onsubmit="return confirm('Restore this backup over the live site files{% if b.has_database %} and database{% endif %}? This cannot be undone.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -158,7 +176,7 @@
           </td>
         </tr>
       {% else %}
-        <tr><td colspan="5" class="muted">No backups yet.</td></tr>
+        <tr><td colspan="7" class="muted">No backups yet.</td></tr>
       {% endfor %}
       </tbody>
     </table>

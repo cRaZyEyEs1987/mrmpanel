@@ -21,6 +21,7 @@ from .users import grant_operator_access, user_home
 FORMAT_VERSION = 1
 DEFAULT_KEEP_PER_SITE = 5
 MAX_KEEP_PER_SITE = 20
+BACKUP_MAX_AGE_DAYS = 7
 BACKUP_NAME_RE = re.compile(
     r"^(?:sitebk|accountbk)-\d{8}-\d{6}-[a-z0-9][a-z0-9_.-]{0,80}\.tar\.gz$"
 )
@@ -98,6 +99,9 @@ def list_backups(username: str, site_id: str | None = None) -> list[dict[str, An
                 or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)),
                 "kind": meta.get("kind") or "site",
                 "site_count": len(meta.get("sites") or []) if meta.get("kind") == "account" else None,
+                "verify": _read_sidecar(path) or None,
+                "age_days": max(0, int((time.time() - st.st_mtime) // 86400)),
+                "expires_in_days": max(0, BACKUP_MAX_AGE_DAYS - int((time.time() - st.st_mtime) // 86400)),
             }
         )
     return rows
@@ -264,6 +268,127 @@ def _import_database(db_info: dict[str, Any], dump_path: Path) -> None:
     raise ValueError(f"Unsupported database engine: {engine}")
 
 
+def _verify_path(username: str) -> str:
+    return username.strip()
+
+
+def verify_sidecar_path(archive: Path) -> Path:
+    return archive.parent / (archive.name + ".verify.json")
+
+
+def _read_sidecar(archive: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(verify_sidecar_path(archive).read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def verify_backup_file(archive: Path) -> dict[str, Any]:
+    """Prove a backup is restorable as far as the archive itself is concerned:
+    every byte of the gzip stream is read (catches corruption/truncation),
+    the manifest must parse, and the manifest's declared file count is checked
+    against what the archive actually contains. Result is cached in a
+    sidecar file next to the archive."""
+    result: dict[str, Any] = {
+        "ok": False,
+        "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "file_count": 0,
+        "error": None,
+    }
+    try:
+        files = 0
+        manifest: dict[str, Any] | None = None
+        has_db_dump = False
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar:  # iterating reads every entry header
+                if member.isfile():
+                    files += 1
+                    if member.name.endswith("database.sql") or member.name.endswith("/database.sql"):
+                        has_db_dump = True
+                    if member.name == "manifest.json":
+                        raw = tar.extractfile(member)
+                        parsed = json.loads(raw.read().decode("utf-8")) if raw else {}
+                        manifest = parsed if isinstance(parsed, dict) else {}
+                    else:
+                        # read file data end-to-end so corrupt gzip bodies fail here
+                        fobj = tar.extractfile(member)
+                        if fobj is not None:
+                            while fobj.read(1024 * 1024):
+                                pass
+        if manifest is None:
+            result["error"] = "manifest.json missing"
+        elif not isinstance(manifest, dict):
+            result["error"] = "manifest is not valid JSON"
+        else:
+            declared = manifest.get("file_count")
+            if isinstance(declared, int) and declared > files:
+                result["error"] = f"manifest expects {declared} files, archive holds {files}"
+            elif manifest.get("has_database") and not has_db_dump:
+                result["error"] = "database backup declared but no database.sql inside"
+            elif manifest.get("kind") == "account":
+                sites_missing = [
+                    str(sd.get("site_id"))
+                    for sd in (manifest.get("sites") or [])
+                    if isinstance(sd, dict) and sd.get("has_database") and has_db_dump is False
+                ]
+                if sites_missing:
+                    result["error"] = "database dump missing for account sites"
+                else:
+                    result["ok"] = True
+            else:
+                result["ok"] = True
+            result["file_count"] = files
+    except (tarfile.TarError, EOFError, OSError, ValueError) as exc:
+        result["error"] = f"archive unreadable: {exc}"
+    try:
+        verify_sidecar_path(archive).write_text(json.dumps(result, indent=2))
+    except OSError:
+        pass
+    return result
+
+
+def verify_backup(username: str, name: str) -> dict[str, Any]:
+    return verify_backup_file(_archive_path(username, name))
+
+
+def sweep_expired_backups(max_age_days: int = BACKUP_MAX_AGE_DAYS) -> list[str]:
+    """Delete backups older than max_age_days across every hosting user.
+    Never deletes the newest remaining archive of a group (per site for site
+    backups; per user for account backups) so an account is never left with
+    no backup at all. Returns human-readable notes."""
+    from .users import list_hosting_users
+
+    notes: list[str] = []
+    for meta in list_hosting_users():
+        username = str(meta.get("username") or "")
+        if not username:
+            continue
+        rows = list_backups(username)
+        newest_by_group: dict[str, str] = {}
+        for row in rows:  # rows are newest-first by name (timestamped)
+            group = "account" if row.get("kind") == "account" else f"site:{row.get('site_id') or row['name']}"
+            newest_by_group.setdefault(group, row["name"])
+        for row in rows:
+            path = Path(row["path"])
+            try:
+                age = time.time() - path.stat().st_mtime
+            except OSError:
+                continue
+            if age <= max_age_days * 86400:
+                continue
+            if newest_by_group.get("account" if row.get("kind") == "account" else f"site:{row.get('site_id') or row['name']}") == row["name"]:
+                notes.append(f"{username}: kept {row['name']} (only backup left for its group)")
+                continue
+            try:
+                path.unlink()
+                verify_sidecar_path(path).unlink(missing_ok=True)
+                notes.append(f"{username}: expired {row['name']} removed")
+            except OSError as exc:
+                notes.append(f"{username}: could not remove {row['name']}: {exc}")
+    return notes
+
+
 def prune_site_backups(
     username: str, site_id: str, keep: int = DEFAULT_KEEP_PER_SITE
 ) -> list[str]:
@@ -364,6 +489,7 @@ def create_backup(username: str, site_id: str) -> dict[str, Any]:
         dest.chmod(0o600)
         grant_operator_access(dest, recursive=False)
         pruned = prune_site_backups(username, site_id)
+        verify = verify_backup_file(dest)
         st = dest.stat()
         return {
             "ok": True,
@@ -376,6 +502,7 @@ def create_backup(username: str, site_id: str) -> dict[str, Any]:
             "file_count": file_count,
             "pruned": pruned,
             "created_at": manifest["created_at"],
+            "verify": verify,
         }
     except Exception:
         if dest.exists():
@@ -397,6 +524,7 @@ def delete_backup(username: str, name: str) -> None:
     if not path.is_file():
         raise FileNotFoundError("Backup not found")
     path.unlink()
+    verify_sidecar_path(path).unlink(missing_ok=True)
 
 
 def _stop_site_container(site: dict[str, Any]) -> None:
@@ -671,6 +799,7 @@ def create_account_backup(username: str) -> dict[str, Any]:
         dest.chmod(0o600)
         grant_operator_access(dest, recursive=False)
         st = dest.stat()
+        verify = verify_backup_file(dest)
         return {
             "ok": True,
             "name": name,
@@ -679,6 +808,7 @@ def create_account_backup(username: str) -> dict[str, Any]:
             "kind": "account",
             "site_count": len(manifest["sites"]),
             "created_at": created_at,
+            "verify": verify,
         }
     except Exception:
         if dest.exists():

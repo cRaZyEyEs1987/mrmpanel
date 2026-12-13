@@ -3818,9 +3818,50 @@ async def user_backups_create(
             )
         return RedirectResponse("/u/backups", status_code=303)
 
+    v = result.get("verify") if isinstance(result.get("verify"), dict) else {}
+    vflag = " — verified intact" if v.get("ok") else (" — WARNING: verification failed: " + str(v.get("error")) if v.get("error") else "")
     request.session["u_backups_ok"] = base_msg + (
         " (includes database)" if result.get("has_database") else ""
-    )
+    ) + vflag
+    return RedirectResponse("/u/backups", status_code=303)
+
+
+def _backup_sweeper_loop() -> None:
+    import time as _t
+    _t.sleep(120)  # let the panel settle after boot
+    while True:
+        try:
+            site_backups.sweep_expired_backups()
+        except Exception:  # noqa: BLE001
+            pass
+        _t.sleep(3600)
+
+
+import threading as _threading
+
+_threading.Thread(target=_backup_sweeper_loop, daemon=True).start()
+
+
+@app.post("/u/backups/verify/{name}")
+async def user_backups_verify(request: Request, name: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = str(request.session.get("hosting_user") or "")
+    try:
+        result = site_backups.verify_backup(username, name)
+        if result.get("ok"):
+            request.session["u_backups_ok"] = (
+                f"{name} verified — archive is intact ({result.get('file_count', 0)} files)"
+            )
+        else:
+            request.session["u_backups_error"] = (
+                f"{name} FAILED verification: {result.get('error') or 'unknown problem'} — do not rely on this backup"
+            )
+    except FileNotFoundError:
+        request.session["u_backups_error"] = "Backup not found"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = f"Verification failed: {exc}"
     return RedirectResponse("/u/backups", status_code=303)
 
 

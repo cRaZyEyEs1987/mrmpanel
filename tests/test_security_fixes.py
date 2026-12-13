@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -445,3 +446,51 @@ def test_push_ftp_validates_input(tmp_path):
         raise AssertionError("bad port must be rejected")
     except ValueError as exc:
         assert "port" in str(exc).lower()
+
+
+def test_backup_verify_accepts_valid_archive(tmp_path, monkeypatch):
+    import io
+    import tarfile
+
+    from app.services import site_backups
+
+    archive = tmp_path / "sitebk-20261213-043000-example.com.tar.gz"
+    manifest = json.dumps({"file_count": 2, "has_database": False, "kind": "site"}).encode()
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, data in [("manifest.json", manifest), ("index.php", b"<?php"), ("style.css", b"body{}")]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    result = site_backups.verify_backup_file(archive)
+    assert result["ok"] is True
+    assert result["error"] is None
+    assert result["file_count"] == 3
+    # sidecar written next to archive
+    assert (tmp_path / (archive.name + ".verify.json")).exists()
+
+
+def test_backup_verify_detects_corruption(tmp_path):
+    from app.services import site_backups
+
+    archive = tmp_path / "sitebk-20261213-043000-example.com.tar.gz"
+    archive.write_bytes(b"\x1f\x8b" + os.urandom(200))  # gzip magic, garbage body
+    result = site_backups.verify_backup_file(archive)
+    assert result["ok"] is False
+    assert result["error"]
+
+
+def test_backup_verify_flags_missing_db_dump(tmp_path):
+    import io
+    import tarfile
+
+    from app.services import site_backups
+
+    archive = tmp_path / "sitebk-20261213-043000-example.com.tar.gz"
+    manifest = json.dumps({"file_count": 1, "has_database": True, "kind": "site"}).encode()
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+    result = site_backups.verify_backup_file(archive)
+    assert result["ok"] is False
+    assert "database" in (result["error"] or "")
