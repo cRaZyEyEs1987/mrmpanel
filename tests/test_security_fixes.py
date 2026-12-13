@@ -227,3 +227,47 @@ def test_compose_binds_databases_to_localhost():
     # no bare public binding left
     assert '\n      - "3306:3306"' not in compose
     assert '\n      - "5432:5432"' not in compose
+
+
+def _zone_features(mail=True):
+    return {
+        "dns": True,
+        "mail": mail,
+        "ns_base_domain": "example.co.za",
+        "ns1_hostname": "ns1.example.co.za",
+        "ns2_hostname": "ns2.example.co.za",
+        "ns1_ip": "10.0.0.1",
+        "ns2_ip": "10.0.0.1",
+        "public_ip": "10.0.0.1",
+        "hostname": "server1.example.co.za",
+    }
+
+
+def test_server_zone_seeds_mx_and_spf_when_mail_enabled(monkeypatch):
+    from panel.app.services import dns
+
+    captured = []
+    monkeypatch.setattr(
+        dns, "create_or_replace_zone", lambda zone, rrsets: captured.append((zone, rrsets))
+    )
+    dns.ensure_server_zone(_zone_features(mail=True))
+    assert captured, "zone write expected"
+    _, rrsets = captured[0]
+    mx = [r for r in rrsets if r["type"] == "MX"]
+    txt = [r for r in rrsets if r["type"] == "TXT"]
+    assert mx, "base zone must seed an MX record when mail is enabled"
+    assert mx[0]["records"][0]["content"] == "10 server1.example.co.za."
+    assert any("v=spf1" in rec["content"] for r in txt for rec in r["records"])
+
+
+def test_server_zone_omits_mail_records_when_mail_disabled(monkeypatch):
+    from panel.app.services import dns
+
+    captured = []
+    monkeypatch.setattr(
+        dns, "create_or_replace_zone", lambda zone, rrsets: captured.append((zone, rrsets))
+    )
+    dns.ensure_server_zone(_zone_features(mail=False))
+    _, rrsets = captured[0]
+    assert not [r for r in rrsets if r["type"] == "MX"]
+    assert not [r for r in rrsets if r["type"] == "TXT"]

@@ -314,6 +314,18 @@ def ensure_server_zone(features: dict[str, Any] | None = None) -> None:
         and hostname not in (ns1, ns2)
     ):
         rrsets.append(_rrset(hostname, "A", [public_ip]))
+    # The base domain is often a real hosted/mail domain too (e.g. mailboxes
+    # @example.co.za when the server is server1.example.co.za), so it needs the
+    # same MX/SPF seeds as any other zone — without them inbound mail bounces.
+    if features.get("mail") and hostname and public_ip:
+        rrsets.append(_rrset(base, "MX", [f"10 {_fqdn(hostname)}"]))
+        rrsets.append(
+            _rrset(
+                base,
+                "TXT",
+                [f'"v=spf1 mx a:{hostname} ip4:{public_ip} ~all"'],
+            )
+        )
 
     create_or_replace_zone(base, rrsets)
 
