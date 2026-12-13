@@ -30,29 +30,7 @@
   <p><a class="button" href="https://{{ selected_domain }}/webmail/" target="_blank" rel="noopener">Open {{ selected_domain }} webmail</a></p>
 </section>
 
-<section class="card-form">
-  <h2>DNS defaults</h2>
-  <form method="get" action="/mail" class="grid-form">
-    <label>Domain
-      <select name="domain" onchange="this.form.submit()">
-        {% for item in managed_domains %}
-        <option value="{{ item.domain }}" {% if item.domain == selected_domain %}selected{% endif %}>
-          {{ item.domain }}{% if not selected_user %} — {{ item.username }}{% endif %}
-        </option>
-        {% endfor %}
-      </select>
-    </label>
-  </form>
-  <pre class="code">{% if guidance and guidance.ns_note %}# {{ guidance.ns_note }}
-{% for line in guidance.ns %}{{ line }}
-{% endfor %}{% for line in guidance.ns_glue %}{{ line }}
-{% endfor %}
-{% endif %}{{ guidance.mx }}
-{{ guidance.spf }}
-{{ guidance.dmarc }}
-# {{ guidance.dkim_note }}
-# {{ guidance.ptr_note }}</pre>
-</section>
+
 
 <section class="card-form">
   <h2>Add mailbox</h2>

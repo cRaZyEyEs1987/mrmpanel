@@ -770,6 +770,17 @@ def _enrich_domain_list(domain_list: list[dict[str, Any]]) -> list[dict[str, Any
     return mail.attach_mail_security_status(dns.attach_nameserver_status(domain_list))
 
 
+
+def _domains_guidance(domain_list: list, selected: str):
+    names = [str(d.get("domain") or "") for d in domain_list if d.get("domain")]
+    sel = (selected or "").strip().lower()
+    if sel not in names:
+        sel = names[0] if names else ""
+    if not sel:
+        return None
+    return mail.dns_guidance(sel)
+
+
 @app.get("/domains", response_class=HTMLResponse)
 async def domains_page(request: Request):
     gate = require_admin(request)
@@ -793,6 +804,7 @@ async def domains_page(request: Request):
                 domain_list,
                 request.query_params.get("domain") or "",
             ),
+            guidance=_domains_guidance(domain_list, request.query_params.get("domain") or ""),
         ),
     )
 

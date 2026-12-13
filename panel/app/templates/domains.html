@@ -106,4 +106,21 @@
 {% include "partials/dns_records_editor.html" %}
 <script src="/static/js/dns-records.js"></script>
 {% endif %}
+
+{% if guidance %}
+<section class="card-form">
+  <h2>DNS defaults</h2>
+  <p class="muted tiny">What the DNS for the selected domain should look like — use it to verify your registrar setup or copy records to external DNS.</p>
+  <pre class="code">{% if guidance.ns_note %}# {{ guidance.ns_note }}
+{% for line in guidance.ns %}{{ line }}
+{% endfor %}{% for line in guidance.ns_glue %}{{ line }}
+{% endfor %}
+{% endif %}{{ guidance.mx }}
+{{ guidance.spf }}
+{{ guidance.dmarc }}
+# {{ guidance.dkim_note }}
+# {{ guidance.ptr_note }}</pre>
+</section>
+{% endif %}
+
 {% endblock %}
