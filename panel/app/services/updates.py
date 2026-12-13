@@ -195,30 +195,33 @@ def _fetch_github_version() -> str | None:
         "Accept": "application/vnd.github+json",
         "User-Agent": "mrmpanel-update-checker",
     }
+    found: list[tuple[tuple[int, int, int], str]] = []
     with httpx.Client(timeout=15.0, follow_redirects=True, headers=headers) as client:
         try:
             r = client.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
             if r.status_code == 200:
                 tag = str(r.json().get("tag_name") or "").strip().lstrip("v")
-                if parse_version(tag):
-                    return tag
+                parsed = parse_version(tag)
+                if parsed:
+                    found.append((parsed, tag))
         except httpx.HTTPError:
             pass
         try:
             r = client.get(f"https://api.github.com/repos/{GITHUB_REPO}/tags?per_page=30")
             if r.status_code == 200:
-                versions = []
                 for item in r.json():
                     tag = str(item.get("name") or "").strip().lstrip("v")
                     parsed = parse_version(tag)
                     if parsed:
-                        versions.append((parsed, tag))
-                if versions:
-                    versions.sort()
-                    return versions[-1][1]
+                        found.append((parsed, tag))
         except httpx.HTTPError:
             pass
-    return None
+    if not found:
+        return None
+    # Releases and tags can diverge: tags exist for every release while the
+    # GitHub release-objects page is manual. Trust whichever is newer.
+    found.sort()
+    return found[-1][1]
 
 
 def fetch_mirror_version() -> dict[str, Any]:
