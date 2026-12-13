@@ -22,7 +22,7 @@ FORMAT_VERSION = 1
 DEFAULT_KEEP_PER_SITE = 5
 MAX_KEEP_PER_SITE = 20
 BACKUP_NAME_RE = re.compile(
-    r"^sitebk-\d{8}-\d{6}-[a-z0-9][a-z0-9_.-]{0,80}\.tar\.gz$"
+    r"^(?:sitebk|accountbk)-\d{8}-\d{6}-[a-z0-9][a-z0-9_.-]{0,80}\.tar\.gz$"
 )
 # Build caches / deps — recreated on next start for Node stacks; keeps archives small.
 EXCLUDE_DIR_NAMES = frozenset(
@@ -69,7 +69,8 @@ def _archive_path(username: str, name: str) -> Path:
 def list_backups(username: str, site_id: str | None = None) -> list[dict[str, Any]]:
     root = backups_dir(username)
     rows: list[dict[str, Any]] = []
-    for path in sorted(root.glob("sitebk-*.tar.gz"), reverse=True):
+    globbed = list(root.glob("sitebk-*.tar.gz")) + list(root.glob("accountbk-*.tar.gz"))
+    for path in sorted(globbed, key=lambda p: p.name, reverse=True):
         if not BACKUP_NAME_RE.fullmatch(path.name):
             continue
         try:
@@ -95,6 +96,8 @@ def list_backups(username: str, site_id: str | None = None) -> list[dict[str, An
                 "db_engine": meta.get("db_engine"),
                 "created_at": meta.get("created_at")
                 or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)),
+                "kind": meta.get("kind") or "site",
+                "site_count": len(meta.get("sites") or []) if meta.get("kind") == "account" else None,
             }
         )
     return rows
@@ -325,8 +328,8 @@ def create_backup(username: str, site_id: str) -> dict[str, Any]:
                 continue
             if rel_root != Path("."):
                 file_entries.append(root)
-            for name in filenames:
-                path = root / name
+            for fname in filenames:
+                path = root / fname
                 rel = path.relative_to(files_path)
                 if _should_exclude(rel):
                     continue
@@ -555,3 +558,232 @@ def restore_backup(username: str, name: str) -> dict[str, Any]:
             except Exception:
                 pass
         shutil.rmtree(stage, ignore_errors=True)
+
+def create_account_backup(username: str) -> dict[str, Any]:
+    """Archive every site (files + database) owned by the account, plus the
+    mailbox definitions of its domains, into one tar.gz in the account's
+    backups folder. Mail message stores are not included — they can be huge
+    and are the server's responsibility, not the site's."""
+    user_sites = sites.list_sites_for_user(username)
+    if not user_sites:
+        raise ValueError("This account has no sites to back up")
+
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    name = f"accountbk-{stamp}-{_safe_slug(username)}.tar.gz"
+    dest = backups_dir(username) / name
+    created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    stage = Path(tempfile.mkdtemp(prefix="mrm-accountbk-"))
+    try:
+        manifest: dict[str, Any] = {
+            "format": FORMAT_VERSION,
+            "kind": "account",
+            "username": username,
+            "created_at": created_at,
+            "sites": [],
+            "mailboxes": [],
+            "notes": [
+                "Mail account definitions are included; message stores are not.",
+                "Build caches (node_modules etc.) are excluded and rebuild on next start.",
+            ],
+        }
+
+        with tarfile.open(dest, "w:gz") as tar:
+            for site in user_sites:
+                domain = str(site.get("domain") or site.get("id") or "site")
+                slug = _safe_slug(domain)
+                files_path = sites.site_files_directory(site)
+                site_entry: dict[str, Any] = {
+                    "domain": domain,
+                    "site_id": site.get("id"),
+                    "stack": site.get("stack"),
+                    "has_database": False,
+                }
+                db_info = site.get("db") if isinstance(site.get("db"), dict) else None
+                has_db = bool(db_info and db_info.get("db_name") and db_info.get("engine"))
+                file_count = 0
+
+                if files_path is not None:
+                    entries: list[Path] = []
+                    for dirpath, dirnames, filenames in os.walk(files_path, followlinks=False):
+                        root = Path(dirpath)
+                        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIR_NAMES]
+                        rel_root = root.relative_to(files_path) if root != files_path else Path(".")
+                        if rel_root != Path(".") and _should_exclude(rel_root):
+                            dirnames[:] = []
+                            continue
+                        if rel_root != Path("."):
+                            entries.append(root)
+                        for fname in filenames:
+                            path = root / fname
+                            rel = path.relative_to(files_path)
+                            if _should_exclude(rel):
+                                continue
+                            if path.is_file() or path.is_symlink():
+                                entries.append(path)
+                    for path in entries:
+                        rel = path.relative_to(files_path)
+                        arc = f"sites/{slug}/files/{rel.as_posix()}"
+                        if path.is_dir():
+                            di = tarfile.TarInfo(name=arc)
+                            di.type = tarfile.DIRTYPE
+                            di.mode = 0o755
+                            tar.addfile(di)
+                        else:
+                            tar.add(path, arcname=arc, recursive=False)
+                            file_count += 1
+
+                if has_db:
+                    dump_path = stage / f"db-{slug}.sql"
+                    try:
+                        _dump_database(db_info or {}, dump_path)
+                        tar.add(dump_path, arcname=f"sites/{slug}/database.sql")
+                        site_entry["has_database"] = True
+                        site_entry["db_engine"] = (db_info or {}).get("engine")
+                        site_entry["db_name"] = (db_info or {}).get("db_name")
+                    except Exception as exc:  # noqa: BLE001
+                        site_entry["db_error"] = str(exc)
+                site_entry["file_count"] = file_count
+                manifest["sites"].append(site_entry)
+
+            # mailbox definitions for domains this account owns
+            try:
+                from . import mail as mail_svc
+
+                owned = set(sites.user_domains(username))
+                for box in mail_svc.list_mailboxes():
+                    domain_part = box.split("@", 1)[-1].lower()
+                    if domain_part in owned:
+                        manifest["mailboxes"].append(box)
+            except Exception:  # noqa: BLE001
+                pass
+
+            man_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+            info = tarfile.TarInfo(name="manifest.json")
+            info.size = len(man_bytes)
+            info.mtime = int(time.time())
+            tar.addfile(info, fileobj=io.BytesIO(man_bytes))
+
+        try:
+            shutil.chown(dest, user=username, group=username)
+        except (LookupError, OSError, PermissionError):
+            pass
+        dest.chmod(0o600)
+        grant_operator_access(dest, recursive=False)
+        st = dest.stat()
+        return {
+            "ok": True,
+            "name": name,
+            "path": str(dest),
+            "size": st.st_size,
+            "kind": "account",
+            "site_count": len(manifest["sites"]),
+            "created_at": created_at,
+        }
+    except Exception:
+        if dest.exists():
+            dest.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def push_archive_ssh(
+    archive: Path,
+    *,
+    host: str,
+    port: int = 22,
+    username: str,
+    password: str,
+    remote_path: str = "",
+) -> dict[str, Any]:
+    """Copy one archive to a remote host over SSH (scp). The password is used
+    for this transfer only and is never stored. Requires sshpass on the host."""
+    host = (host or "").strip()
+    username = (username or "").strip()
+    if not host or not username:
+        raise ValueError("SSH host and username are required")
+    if not password:
+        raise ValueError("SSH password is required (keys are not supported yet)")
+    try:
+        port = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid SSH port") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError("Invalid SSH port")
+    if not shutil.which("sshpass"):
+        raise RuntimeError("sshpass is not installed on this server")
+    if not shutil.which("scp"):
+        raise RuntimeError("scp is not installed on this server")
+    remote_dir = (remote_path or "").strip().rstrip("/")
+    target = f"{username}@{host}:{remote_dir + '/' if remote_dir else ''}"
+    cmd = [
+        "sshpass", "-p", password,
+        "scp",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=15",
+        "-P", str(port),
+        str(archive),
+        target,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "scp failed").strip()
+        detail = detail.replace(password, "***")
+        raise RuntimeError(detail[-400:])
+    return {"ok": True, "dest": f"{username}@{host}:{remote_dir or '~'}/{archive.name}"}
+
+
+def push_archive_ftp(
+    archive: Path,
+    *,
+    host: str,
+    port: int = 21,
+    username: str,
+    password: str,
+    remote_path: str = "",
+    use_tls: bool = True,
+) -> dict[str, Any]:
+    """Copy one archive to a remote FTP/FTPS server. Credentials are used for
+    this transfer only and never stored."""
+    import ftplib
+
+    host = (host or "").strip()
+    username = (username or "").strip()
+    if not host or not username:
+        raise ValueError("FTP host and username are required")
+    try:
+        port = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid FTP port") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError("Invalid FTP port")
+
+    cls = ftplib.FTP_TLS if use_tls else ftplib.FTP
+    try:
+        conn = cls()
+        conn.connect(host, port, timeout=20)
+        conn.login(username, password)
+        if use_tls:
+            conn.prot_p()
+        remote_dir = (remote_path or "").strip().strip("/")
+        if remote_dir:
+            for part in remote_dir.split("/"):
+                if not part:
+                    continue
+                try:
+                    conn.mkd(part)
+                except ftplib.error_perm:
+                    pass  # exists already
+                conn.cwd(part)
+        with open(archive, "rb") as fh:
+            conn.storbinary(f"STOR {archive.name}", fh)
+        try:
+            conn.quit()
+        except Exception:  # noqa: BLE001
+            pass
+    except ftplib.all_errors as exc:
+        raise RuntimeError(f"FTP upload failed: {exc}") from exc
+    scheme = "ftps" if use_tls else "ftp"
+    return {"ok": True, "dest": f"{scheme}://{username}@{host}:{port}/{remote_path.strip('/') + '/' if remote_path.strip() else ''}{archive.name}"}
+

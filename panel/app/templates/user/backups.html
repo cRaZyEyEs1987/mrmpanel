@@ -14,16 +14,102 @@
   {% if not site_list %}
   <p class="alert info">Deploy a site first. <a href="/u/sites">Open My sites</a>.</p>
   {% else %}
-  <form method="post" action="/u/backups/create" class="grid-form">
+  <form method="post" action="/u/backups/create" id="backup-create-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Site
-      <select name="site_id" required>
-        {% for s in site_list %}
-        <option value="{{ s.id }}">{{ s.domain }} ({{ s.stack }})</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button type="submit">Create backup</button>
+
+    <fieldset class="backup-choice">
+      <legend>What to back up</legend>
+      <label class="radio-row">
+        <input type="radio" name="scope" value="site" checked>
+        <span><strong>One site</strong> — its files and database</span>
+      </label>
+      <div class="backup-site-picker" id="site-picker">
+        <label>Domain
+          <select id="backup-domain-select">
+            {% for d in domain_list %}
+            <option value="{{ d }}">{{ d }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Site
+          <select name="site_id" id="backup-site-select">
+            {% for s in site_list %}
+            <option value="{{ s.id }}" data-domain="{{ s.domain }}">{{ s.domain }} ({{ s.stack }})</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <label class="radio-row">
+        <input type="radio" name="scope" value="account">
+        <span><strong>Full account</strong> — every site, every database, and your mailbox settings in one archive</span>
+      </label>
+    </fieldset>
+
+    <fieldset class="backup-choice">
+      <legend>Where it goes</legend>
+      <label class="radio-row">
+        <input type="radio" name="destination" value="local" checked>
+        <span><strong>Store on this server</strong> — kept in your backups folder, download any time</span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="destination" value="download">
+        <span><strong>Download to my computer</strong> — the file downloads as soon as it is ready</span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="destination" value="ssh">
+        <span><strong>Send to another server via SSH</strong> — a copy is also kept on this server</span>
+      </label>
+      <div class="backup-dest-fields" id="ssh-fields" hidden>
+        <div class="dest-grid">
+          <label>SSH host
+            <input name="ssh_host" placeholder="backup.example.com" autocomplete="off">
+          </label>
+          <label>Port
+            <input name="ssh_port" type="number" value="22" min="1" max="65535">
+          </label>
+          <label>Username
+            <input name="ssh_username" autocomplete="off">
+          </label>
+          <label>Password
+            <input name="ssh_password" type="password" autocomplete="new-password">
+          </label>
+          <label>Remote folder <span class="muted tiny">(optional)</span>
+            <input name="ssh_path" placeholder="backups/" autocomplete="off">
+          </label>
+        </div>
+        <p class="muted tiny">The password is used for this transfer only — it is never stored.</p>
+      </div>
+      <label class="radio-row">
+        <input type="radio" name="destination" value="ftp">
+        <span><strong>Send to an FTP server</strong> — a copy is also kept on this server</span>
+      </label>
+      <div class="backup-dest-fields" id="ftp-fields" hidden>
+        <div class="dest-grid">
+          <label>FTP host
+            <input name="ftp_host" placeholder="ftp.example.com" autocomplete="off">
+          </label>
+          <label>Port
+            <input name="ftp_port" type="number" value="21" min="1" max="65535">
+          </label>
+          <label>Username
+            <input name="ftp_username" autocomplete="off">
+          </label>
+          <label>Password
+            <input name="ftp_password" type="password" autocomplete="new-password">
+          </label>
+          <label>Remote folder <span class="muted tiny">(optional)</span>
+            <input name="ftp_path" placeholder="backups/" autocomplete="off">
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" name="ftp_tls" checked>
+            <span>Use FTPS (encrypted) when the server supports it</span>
+          </label>
+        </div>
+        <p class="muted tiny">The password is used for this transfer only — it is never stored.</p>
+      </div>
+    </fieldset>
+
+    <button type="submit" class="backup-submit">Create backup</button>
   </form>
   <p class="muted tiny" style="margin-top:0.5rem">Keeps the last {{ keep_per_site }} backups per site.</p>
   {% endif %}
@@ -36,7 +122,7 @@
       <thead>
         <tr>
           <th>Created</th>
-          <th>Site</th>
+          <th>Contents</th>
           <th>Database</th>
           <th>Size</th>
           <th></th>
@@ -46,16 +132,24 @@
       {% for b in backup_list %}
         <tr>
           <td>{{ b.created_at }}</td>
-          <td>{{ b.domain or b.site_id }}</td>
-          <td>{% if b.has_database %}{{ b.db_engine or 'yes' }}{% else %}—{% endif %}</td>
+          <td>
+            {% if b.kind == 'account' %}
+            <strong>Full account</strong>{% if b.site_count %} — {{ b.site_count }} site(s){% endif %}
+            {% else %}
+            {{ b.domain or b.site_id }}
+            {% endif %}
+          </td>
+          <td>{% if b.has_database %}{{ b.db_engine or 'yes' }}{% elif b.kind == 'account' %}included{% else %}—{% endif %}</td>
           <td>{% if b.size %}{{ (b.size / 1048576)|round(1) }} MB{% else %}—{% endif %}</td>
           <td class="row-actions">
             <a href="/u/backups/download/{{ b.name }}">Download</a>
+            {% if b.kind != 'account' %}
             <form method="post" action="/u/backups/restore" style="display:inline" onsubmit="return confirm('Restore this backup over the live site files{% if b.has_database %} and database{% endif %}? This cannot be undone.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="name" value="{{ b.name }}">
               <button type="submit">Restore</button>
             </form>
+            {% endif %}
             <form method="post" action="/u/backups/delete" style="display:inline" onsubmit="return confirm('Delete this backup archive?');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="name" value="{{ b.name }}">
@@ -70,6 +164,62 @@
     </table>
   </div>
 </section>
+
+<script>
+(function () {
+  // cascade: picking a domain filters the site list to that domain's sites
+  var domainSelect = document.getElementById("backup-domain-select");
+  var siteSelect = document.getElementById("backup-site-select");
+  function filterSites() {
+    if (!domainSelect || !siteSelect) return;
+    var wanted = domainSelect.value;
+    var firstVisible = null;
+    Array.prototype.forEach.call(siteSelect.options, function (opt) {
+      var match = opt.getAttribute("data-domain") === wanted;
+      opt.hidden = !match;
+      opt.disabled = !match;
+      if (match && firstVisible === null) firstVisible = opt;
+    });
+    if (firstVisible && siteSelect.selectedOptions.length &&
+        siteSelect.selectedOptions[0].getAttribute("data-domain") !== wanted) {
+      siteSelect.value = firstVisible.value;
+    }
+    if (firstVisible && !siteSelect.value) siteSelect.value = firstVisible.value;
+  }
+  if (domainSelect) {
+    domainSelect.addEventListener("change", filterSites);
+    filterSites();
+  }
+
+  // scope radio toggles the site picker
+  var picker = document.getElementById("site-picker");
+  function syncScope() {
+    var account = document.querySelector('input[name="scope"][value="account"]');
+    var isAccount = account && account.checked;
+    if (picker) picker.classList.toggle("picker-disabled", !!isAccount);
+    if (siteSelect) siteSelect.disabled = !!isAccount;
+    if (domainSelect) domainSelect.disabled = !!isAccount;
+  }
+  document.querySelectorAll('input[name="scope"]').forEach(function (r) {
+    r.addEventListener("change", syncScope);
+  });
+  syncScope();
+
+  // destination radio toggles connection fields
+  function syncDest() {
+    var ssh = document.getElementById("ssh-fields");
+    var ftp = document.getElementById("ftp-fields");
+    var dest = document.querySelector('input[name="destination"]:checked');
+    var value = dest ? dest.value : "local";
+    if (ssh) ssh.hidden = value !== "ssh";
+    if (ftp) ftp.hidden = value !== "ftp";
+  }
+  document.querySelectorAll('input[name="destination"]').forEach(function (r) {
+    r.addEventListener("change", syncDest);
+  });
+  syncDest();
+})();
+</script>
 {% else %}
 <p class="alert info">Web hosting is not enabled on this server.</p>
 {% endif %}

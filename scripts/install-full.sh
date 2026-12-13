@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.12"
+MRMPANEL_VERSION="0.4.13"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -417,10 +417,10 @@ hostname_flow() {
 install_deps() {
   log "Installing base packages…"
   if [[ "$PKG_MGR" == "dnf" ]]; then
-    dnf -y install curl ca-certificates gnupg2 dnf-plugins-core bind-utils openssl tar gzip acl
+    dnf -y install curl ca-certificates gnupg2 dnf-plugins-core bind-utils openssl tar gzip acl sshpass
   else
     apt-get update -y
-    DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates gnupg openssl dnsutils tar gzip acl
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates gnupg openssl dnsutils tar gzip acl sshpass
   fi
 }
 

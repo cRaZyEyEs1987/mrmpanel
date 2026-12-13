@@ -3708,6 +3708,9 @@ async def user_backups_page(request: Request):
         ctx(
             request,
             site_list=sites.list_sites_for_user(username),
+            domain_list=sorted({
+                str(s.get("domain") or "") for s in sites.list_sites_for_user(username) if s.get("domain")
+            }),
             backup_list=site_backups.list_backups(username),
             keep_per_site=site_backups.DEFAULT_KEEP_PER_SITE,
             ok=flash_ok,
@@ -3717,19 +3720,79 @@ async def user_backups_page(request: Request):
 
 
 @app.post("/u/backups/create")
-async def user_backups_create(request: Request, site_id: str = Form(...)):
+async def user_backups_create(
+    request: Request,
+    site_id: str = Form(""),
+    scope: str = Form("site"),
+    destination: str = Form("local"),
+    ssh_host: str = Form(""),
+    ssh_port: str = Form("22"),
+    ssh_username: str = Form(""),
+    ssh_password: str = Form(""),
+    ssh_path: str = Form(""),
+    ftp_host: str = Form(""),
+    ftp_port: str = Form("21"),
+    ftp_username: str = Form(""),
+    ftp_password: str = Form(""),
+    ftp_path: str = Form(""),
+    ftp_tls: str = Form("on"),
+):
     gate = require_hosting_user(request)
     if isinstance(gate, RedirectResponse):
         return gate
     username = gate["username"]
     try:
-        result = site_backups.create_backup(username, site_id.strip())
-        request.session["u_backups_ok"] = (
-            f"Backup created for {result.get('domain')}: {result.get('name')}"
-            + (" (includes database)" if result.get("has_database") else "")
-        )
+        if scope == "account":
+            result = site_backups.create_account_backup(username)
+            what = f"full account ({result.get('site_count')} site(s))"
+        else:
+            result = site_backups.create_backup(username, site_id.strip())
+            what = str(result.get("domain") or "site")
     except Exception as exc:  # noqa: BLE001
         request.session["u_backups_error"] = str(exc)
+        return RedirectResponse("/u/backups", status_code=303)
+
+    archive_name = str(result.get("name") or "")
+    base_msg = f"Backup created for {what}: {archive_name}"
+
+    if destination == "download":
+        return RedirectResponse(f"/u/backups/download/{archive_name}", status_code=303)
+
+    if destination in {"ssh", "ftp"}:
+        try:
+            from pathlib import Path as _Path
+
+            archive = _Path(str(result.get("path") or ""))
+            if destination == "ssh":
+                pushed = site_backups.push_archive_ssh(
+                    archive,
+                    host=ssh_host,
+                    port=int(ssh_port or 22),
+                    username=ssh_username,
+                    password=ssh_password,
+                    remote_path=ssh_path,
+                )
+            else:
+                pushed = site_backups.push_archive_ftp(
+                    archive,
+                    host=ftp_host,
+                    port=int(ftp_port or 21),
+                    username=ftp_username,
+                    password=ftp_password,
+                    remote_path=ftp_path,
+                    use_tls=ftp_tls == "on",
+                )
+            request.session["u_backups_ok"] = f"{base_msg} — sent to {pushed.get('dest')}"
+        except Exception as exc:  # noqa: BLE001
+            request.session["u_backups_error"] = (
+                f"{base_msg} — the archive is stored on this server, "
+                f"but sending it failed: {exc}"
+            )
+        return RedirectResponse("/u/backups", status_code=303)
+
+    request.session["u_backups_ok"] = base_msg + (
+        " (includes database)" if result.get("has_database") else ""
+    )
     return RedirectResponse("/u/backups", status_code=303)
 
 

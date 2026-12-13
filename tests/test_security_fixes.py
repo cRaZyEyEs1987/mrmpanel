@@ -377,6 +377,7 @@ def test_provision_mail_security_no_mail_feature(monkeypatch):
 def test_updates_status_refresh_never_blocks(monkeypatch, tmp_path):
     """refresh=True must not run package-manager checks in the request path."""
     import time as time_mod
+
     from panel.app.services import updates
 
     monkeypatch.setattr(updates, "_cache_path", lambda: tmp_path / "updates.json")
@@ -395,3 +396,52 @@ def test_updates_status_refresh_never_blocks(monkeypatch, tmp_path):
     elapsed = time_mod.monotonic() - start
     assert elapsed < 1.0, f"refresh blocked the caller for {elapsed:.1f}s"
     assert result.get("checking") is True
+
+
+def test_backup_name_regex_accepts_account_archives():
+    from panel.app.services.site_backups import BACKUP_NAME_RE
+
+    assert BACKUP_NAME_RE.fullmatch("sitebk-20261213-120000-example.com.tar.gz")
+    assert BACKUP_NAME_RE.fullmatch("accountbk-20261213-120000-demo.tar.gz")
+    assert not BACKUP_NAME_RE.fullmatch("../etc/passwd")
+    assert not BACKUP_NAME_RE.fullmatch("accountbk-random.tar.gz")
+    assert not BACKUP_NAME_RE.fullmatch("evil.tar.gz")
+
+
+def test_push_ssh_validates_input(tmp_path):
+    from panel.app.services.site_backups import push_archive_ssh
+
+    archive = tmp_path / "a.tar.gz"
+    archive.write_bytes(b"x")
+    try:
+        push_archive_ssh(archive, host="", username="u", password="p")
+        raise AssertionError("empty host must be rejected")
+    except ValueError as exc:
+        assert "host" in str(exc).lower()
+    try:
+        push_archive_ssh(archive, host="h", username="u", password="")
+        raise AssertionError("empty password must be rejected")
+    except ValueError as exc:
+        assert "password" in str(exc).lower()
+    try:
+        push_archive_ssh(archive, host="h", username="u", password="p", port=99999)
+        raise AssertionError("bad port must be rejected")
+    except ValueError as exc:
+        assert "port" in str(exc).lower()
+
+
+def test_push_ftp_validates_input(tmp_path):
+    from panel.app.services.site_backups import push_archive_ftp
+
+    archive = tmp_path / "a.tar.gz"
+    archive.write_bytes(b"x")
+    try:
+        push_archive_ftp(archive, host="", username="u", password="p")
+        raise AssertionError("empty host must be rejected")
+    except ValueError as exc:
+        assert "host" in str(exc).lower()
+    try:
+        push_archive_ftp(archive, host="h", username="u", password="p", port=0)
+        raise AssertionError("bad port must be rejected")
+    except ValueError as exc:
+        assert "port" in str(exc).lower()
