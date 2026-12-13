@@ -497,8 +497,8 @@ async def users_page(request: Request):
             request,
             hosting_users=_users_with_quotas(),
             plan_list=plans.list_plans(),
-            error=None,
-            ok=None,
+            error=request.session.pop("users_error", None),
+            ok=request.session.pop("users_ok", None),
         ),
     )
 
@@ -572,37 +572,65 @@ async def users_set_plan(request: Request, username: str, plan_id: str = Form(..
     )
 
 
+@app.get("/users/{username}/delete", response_class=HTMLResponse)
+async def users_delete_review(request: Request, username: str):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    target = username.strip()
+    if not users.get_hosting_user(target):
+        return RedirectResponse("/users", status_code=303)
+    return templates.TemplateResponse(request, 
+        "user_delete_review.html",
+        ctx(
+            request,
+            target_user=target,
+            inventory=users.deletion_inventory(target),
+        ),
+    )
+
+
 @app.post("/users/{username}/delete")
 async def users_delete(
     request: Request,
     username: str,
     remove_home: str = Form(""),
+    cascade: str = Form(""),
+    confirm: str = Form(""),
 ):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
     error = ok = None
     try:
-        users.delete_hosting_user(
+        do_cascade = cascade in {"1", "true", "on", "yes"} and confirm in {"1", "true", "on", "yes"}
+        notes = users.delete_hosting_user(
             username.strip(),
             remove_home=remove_home in {"1", "true", "on", "yes"},
+            cascade=do_cascade,
         )
         # Clear admin scope if we just deleted the selected user
         if request.session.get("admin_selected_user") == username.strip():
             request.session.pop("admin_selected_user", None)
         ok = f"User {username} deleted"
+        if notes:
+            ok += " — " + "; ".join(notes[:12])
     except Exception as e:
         error = str(e)
-    return templates.TemplateResponse(request, 
-        "users.html",
-        ctx(
-            request,
-            hosting_users=_users_with_quotas(),
-            plan_list=plans.list_plans(),
-            error=error,
-            ok=ok,
-        ),
-    )
+    if ok and not error:
+        request.session["users_ok"] = ok
+    if error:
+        return templates.TemplateResponse(request, 
+            "users.html",
+            ctx(
+                request,
+                hosting_users=_users_with_quotas(),
+                plan_list=plans.list_plans(),
+                error=error,
+                ok=ok,
+            ),
+        )
+    return RedirectResponse("/users", status_code=303)
 
 
 @app.post("/plans")

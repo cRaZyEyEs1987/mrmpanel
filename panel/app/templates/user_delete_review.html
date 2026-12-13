@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Delete {{ target_user }} — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Delete user {{ target_user }}</h1>
+  <p class="muted">Review what this account owns before confirming. This cannot be undone.</p>
+</header>
+
+{% if inventory.empty %}
+<section class="card-form">
+  <p class="alert info">This account owns nothing — no sites, domains, databases, or mailboxes. It can be deleted safely.</p>
+</section>
+{% else %}
+<section class="card-form">
+  <p class="alert error">
+    <strong>Warning:</strong> deleting <strong>{{ target_user }}</strong> will also permanently
+    destroy everything listed below — files, databases, mailboxes, and domain assignments.
+  </p>
+
+  {% if inventory.domains %}
+  <h2>Domains ({{ inventory.domains|length }})</h2>
+  <ul class="delete-review-list">
+    {% for d in inventory.domains %}
+    <li><code>{{ d.domain }}</code></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if inventory.sites %}
+  <h2>Sites ({{ inventory.sites|length }})</h2>
+  <ul class="delete-review-list">
+    {% for s in inventory.sites %}
+    <li>
+      <code>{{ s.domain or s.id }}</code>
+      <span class="muted">— {{ s.stack }}{% if s.db and s.db.db_name %}, database {{ s.db.db_name }} ({{ s.db.engine }}){% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if inventory.databases %}
+  <h2>Databases ({{ inventory.databases|length }})</h2>
+  <ul class="delete-review-list">
+    {% for db in inventory.databases %}
+    <li>
+      <code>{{ db.db_name }}</code>
+      <span class="pill {% if db.engine == 'mariadb' %}ok{% else %}warn{% endif %}">{{ db.engine }}</span>
+      {% if db.site %}<span class="muted">— used by {{ db.site }}</span>{% else %}<span class="muted">— standalone</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if inventory.mailboxes %}
+  <h2>Mailboxes ({{ inventory.mailboxes|length }})</h2>
+  <ul class="delete-review-list">
+    {% for box in inventory.mailboxes %}
+    <li><code>{{ box }}</code></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="card-form">
+  <form method="post" action="/users/{{ target_user }}/delete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if not inventory.empty %}
+    <input type="hidden" name="cascade" value="1">
+    <label class="checkbox-row" style="margin-bottom:0.75rem">
+      <input type="checkbox" name="confirm" value="1" required>
+      <span>I understand everything listed above will be permanently deleted</span>
+    </label>
+    {% endif %}
+    <label class="checkbox-row" style="margin-bottom:0.75rem">
+      <input type="checkbox" name="remove_home" value="1" checked>
+      <span>Also delete the home directory <code>/home/{{ target_user }}</code></span>
+    </label>
+    <div style="display:flex; gap:0.75rem">
+      <button type="submit" class="danger">Delete {{ target_user }}{% if not inventory.empty %} and everything it owns{% endif %}</button>
+      <a href="/users" class="btn-muted" style="align-self:center">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

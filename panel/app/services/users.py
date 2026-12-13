@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import json
 import os
 import pwd
@@ -208,8 +210,45 @@ def create_hosting_user(
     return safe
 
 
-def delete_hosting_user(username: str, remove_home: bool = False) -> None:
-    """Delete a hosting account after sites/domains/mailboxes are cleared."""
+def deletion_inventory(username: str) -> dict[str, Any]:
+    """Everything a hosting account owns, for the delete confirmation page."""
+    from . import databases as databases_svc
+    from . import domains as domains_svc
+    from . import mail as mail_svc
+    from . import sites as sites_svc
+
+    username = (username or "").strip()
+    site_list = sites_svc.list_sites_for_user(username)
+    domain_list = domains_svc.list_domains_for_user(username)
+    domain_names = [d["domain"] for d in domain_list if d.get("domain")]
+    try:
+        db_list = databases_svc.list_databases(username)
+    except Exception:
+        db_list = []
+    mailbox_list: list[str] = []
+    if domain_names and load_features().get("mail"):
+        try:
+            mailbox_list = mail_svc.list_mailboxes_for_domains(domain_names)
+        except Exception:
+            mailbox_list = []
+    return {
+        "sites": site_list,
+        "domains": domain_list,
+        "databases": db_list,
+        "mailboxes": mailbox_list,
+        "empty": not (site_list or domain_list or db_list or mailbox_list),
+    }
+
+
+def delete_hosting_user(
+    username: str,
+    remove_home: bool = False,
+    cascade: bool = False,
+) -> list[str]:
+    """Delete a hosting account. With cascade=True the account's sites,
+    databases, mailboxes and domain assignments are destroyed first and a
+    list of human-readable notes about the cascade is returned."""
+    from . import databases as databases_svc
     from . import domains as domains_svc
     from . import mail as mail_svc
     from . import sites as sites_svc
@@ -218,28 +257,55 @@ def delete_hosting_user(username: str, remove_home: bool = False) -> None:
     if not username or not get_hosting_user(username):
         raise ValueError("User not found")
 
-    site_list = sites_svc.list_sites_for_user(username)
-    domain_list = domains_svc.list_domains_for_user(username)
-    domain_names = [d["domain"] for d in domain_list if d.get("domain")]
-    mailbox_list: list[str] = []
-    if domain_names and load_features().get("mail"):
-        try:
-            mailbox_list = mail_svc.list_mailboxes_for_domains(domain_names)
-        except Exception:
-            mailbox_list = []
+    notes: list[str] = []
+    if cascade:
+        inv = deletion_inventory(username)
+        for site in inv["sites"]:
+            try:
+                sites_svc.delete_site(str(site.get("id") or ""), delete_db=True)
+                notes.append(f"Deleted site {site.get('domain') or site.get('id')} (files, container, database)")
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"Site {site.get('domain') or site.get('id')}: {exc}")
+        site_db_names = {
+            str((s.get("db") or {}).get("db_name"))
+            for s in inv["sites"]
+            if isinstance(s.get("db"), dict) and (s.get("db") or {}).get("db_name")
+        }
+        for db in inv["databases"]:
+            if str(db.get("db_name") or "") in site_db_names:
+                continue  # removed with the site already
+            try:
+                databases_svc.delete_database(db)
+                notes.append(f"Deleted {db.get('engine')} database {db.get('db_name')}")
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"Database {db.get('db_name')}: {exc}")
+        for box in inv["mailboxes"]:
+            try:
+                mail_svc.delete_mailbox(box)
+                notes.append(f"Deleted mailbox {box}")
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"Mailbox {box}: {exc}")
+        for dom in inv["domains"]:
+            try:
+                domains_svc.delete_domain(str(dom.get("domain") or ""))
+                notes.append(f"Removed domain {dom.get('domain')}")
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"Domain {dom.get('domain')}: {exc}")
 
+    inv = deletion_inventory(username)
     blockers: list[str] = []
-    if site_list:
-        blockers.append(f"{len(site_list)} site(s)")
-    if domain_list:
-        blockers.append(f"{len(domain_list)} domain(s)")
-    if mailbox_list:
-        blockers.append(f"{len(mailbox_list)} mailbox(es)")
+    if inv["sites"]:
+        blockers.append(f"{len(inv['sites'])} site(s)")
+    if inv["domains"]:
+        blockers.append(f"{len(inv['domains'])} domain(s)")
+    if inv["mailboxes"]:
+        blockers.append(f"{len(inv['mailboxes'])} mailbox(es)")
     if blockers:
         raise ValueError(
             f"Cannot delete {username} while they still have "
             + ", ".join(blockers)
             + ". Delete those first."
+            + ((" Cascade problems: " + "; ".join(notes)) if notes else "")
         )
 
     path = _user_meta_path(username)
