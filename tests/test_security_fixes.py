@@ -372,3 +372,26 @@ def test_provision_mail_security_no_mail_feature(monkeypatch):
 
     monkeypatch.setattr(mail, "load_features", lambda: {"mail": False})
     assert mail.provision_domain_mail_security("example.com") == []
+
+
+def test_updates_status_refresh_never_blocks(monkeypatch, tmp_path):
+    """refresh=True must not run package-manager checks in the request path."""
+    import time as time_mod
+    from panel.app.services import updates
+
+    monkeypatch.setattr(updates, "_cache_path", lambda: tmp_path / "updates.json")
+
+    def slow_check():
+        time_mod.sleep(5)
+        return {"detail": "done", "up_to_date": True, "available": 0, "packages": [], "error": None}
+
+    monkeypatch.setattr(updates, "check_os_updates", slow_check)
+    monkeypatch.setattr(updates, "check_panel_updates", lambda: {"detail": "done", "update_available": False, "error": None})
+    # reset module state in case another test kicked a refresh
+    monkeypatch.setattr(updates, "_refreshing", False)
+
+    start = time_mod.monotonic()
+    result = updates.updates_status(refresh=True)
+    elapsed = time_mod.monotonic() - start
+    assert elapsed < 1.0, f"refresh blocked the caller for {elapsed:.1f}s"
+    assert result.get("checking") is True

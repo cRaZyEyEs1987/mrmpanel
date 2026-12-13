@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -291,22 +292,75 @@ def check_panel_updates() -> dict[str, Any]:
     }
 
 
+_refresh_lock = threading.Lock()
+_refreshing = False
+
+
+def _refresh_cache() -> None:
+    global _refreshing
+    try:
+        os_st = check_os_updates()
+        panel_st = check_panel_updates()
+        _write_cache(
+            {
+                "os": os_st,
+                "panel": panel_st,
+                "cached": False,
+                "checked_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+        )
+    finally:
+        with _refresh_lock:
+            _refreshing = False
+
+
+def updates_refreshing() -> bool:
+    with _refresh_lock:
+        return _refreshing
+
+
+def _kick_refresh() -> bool:
+    """Start a background cache rebuild unless one is already running."""
+    global _refreshing
+    with _refresh_lock:
+        if _refreshing:
+            return False
+        _refreshing = True
+    threading.Thread(target=_refresh_cache, daemon=True).start()
+    return True
+
+
 def updates_status(*, refresh: bool = False) -> dict[str, Any]:
-    if not refresh:
-        cached = _read_cache()
-        if cached:
-            cached["cached"] = True
-            return cached
-    os_st = check_os_updates()
-    panel_st = check_panel_updates()
-    data = {
-        "os": os_st,
-        "panel": panel_st,
+    """Cached update state — never blocks the caller on package manager or
+    network checks. A refresh request (or a missing cache) kicks off a
+    background rebuild; the dashboard reloads itself when it finishes."""
+    cached = _read_cache()
+    if cached and not refresh:
+        cached["cached"] = True
+        cached["checking"] = updates_refreshing()
+        return cached
+    _kick_refresh()
+    if cached:
+        cached["cached"] = True
+        cached["checking"] = True
+        return cached
+    return {
+        "os": {
+            "detail": "Checking for updates…",
+            "up_to_date": True,
+            "available": 0,
+            "packages": [],
+            "error": None,
+        },
+        "panel": {
+            "detail": "Checking for updates…",
+            "update_available": False,
+            "error": None,
+        },
         "cached": False,
-        "checked_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "checking": True,
+        "checked_at_iso": None,
     }
-    _write_cache(data)
-    return data
 
 
 def _feature_install_flags(features: dict[str, Any]) -> list[str]:

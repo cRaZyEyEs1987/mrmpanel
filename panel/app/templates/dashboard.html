@@ -41,8 +41,14 @@
 {% endif %}
 
 {% if updates_info %}
+{% if updates_info.checking %}
+<script>
+  // A background update check is running — reload once it has had time to finish.
+  setTimeout(function () { window.location.assign("/"); }, 9000);
+</script>
+{% endif %}
 <section class="ops-section">
-  <h2>Updates</h2>
+  <h2>Updates{% if updates_info.checking %} <span class="muted tiny">checking…</span>{% endif %}</h2>
   <div class="ops-grid">
     <article class="ops-card">
       <div class="ops-card-head">
