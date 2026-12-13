@@ -952,7 +952,7 @@ def list_backup_jobs(username: str = "") -> list[dict[str, Any]]:
     jobs = _load_jobs()
     if username:
         jobs = [j for j in jobs if j.get("username") == username]
-    return sorted(jobs, key=lambda j: j.get("started") or "", reverse=True)[:20]
+    return sorted(jobs, key=lambda j: j.get("started") or "", reverse=True)[:50]
 
 
 def start_backup_job(username: str, kind: str, runner, label: str) -> dict[str, Any]:
@@ -974,8 +974,15 @@ def start_backup_job(username: str, kind: str, runner, label: str) -> dict[str, 
     def _run() -> None:
         try:
             result = runner()
-            job["status"] = "done"
-            job["message"] = result.get("name") if isinstance(result, dict) else "done"
+            v = result.get("verify") if isinstance(result, dict) else None
+            if isinstance(v, dict) and not v.get("ok"):
+                job["status"] = "failed"
+                job["message"] = (result.get("name") or "backup") + " — verification failed: " + str(v.get("error") or "unknown")
+            else:
+                job["status"] = "done"
+                job["message"] = result.get("name") if isinstance(result, dict) else "done"
+                if isinstance(v, dict) and v.get("ok"):
+                    job["verified"] = True
         except Exception as exc:  # noqa: BLE001
             job["status"] = "failed"
             job["message"] = str(exc)

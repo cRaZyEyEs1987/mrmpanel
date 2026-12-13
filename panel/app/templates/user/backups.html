@@ -198,7 +198,8 @@
 
 {% if job_list %}
 <section class="card-form" style="margin-top:1.5rem">
-  <h2 style="margin-top:0">Backup jobs</h2>
+  <h2 style="margin-top:0">Backup progress &amp; history</h2>
+  <p class="muted">Current and previous backup jobs — newest first. A job is only <strong>good</strong> when the archive verified intact after creation.</p>
   <table>
     <thead><tr><th>Started</th><th>Job</th><th>Status</th><th>Result</th></tr></thead>
     <tbody>
@@ -208,8 +209,9 @@
         <td>{{ j.label }}</td>
         <td>
           {% if j.status == 'running' %}<span class="pill warn">⟳ running</span>
+          {% elif j.status == 'done' and j.verified %}<span class="pill ok" title="Archive verified intact">✓ good</span>
           {% elif j.status == 'done' %}<span class="pill ok">done</span>
-          {% else %}<span class="pill bad">failed</span>{% endif %}
+          {% else %}<span class="pill bad" title="{{ j.message }}">✗ bad</span>{% endif %}
         </td>
         <td class="muted">{{ j.message or '—' }}</td>
       </tr>
