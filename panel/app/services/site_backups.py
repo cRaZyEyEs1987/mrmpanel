@@ -687,7 +687,7 @@ def restore_backup(username: str, name: str) -> dict[str, Any]:
                 pass
         shutil.rmtree(stage, ignore_errors=True)
 
-def create_account_backup(username: str) -> dict[str, Any]:
+def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
     """Archive every site (files + database) owned by the account, plus the
     mailbox definitions of its domains, into one tar.gz in the account's
     backups folder. Mail message stores are not included — they can be huge
@@ -706,6 +706,7 @@ def create_account_backup(username: str) -> dict[str, Any]:
         manifest: dict[str, Any] = {
             "format": FORMAT_VERSION,
             "kind": "account",
+            "schedule": schedule or "manual",
             "username": username,
             "created_at": created_at,
             "sites": [],
@@ -917,3 +918,138 @@ def push_archive_ftp(
     scheme = "ftps" if use_tls else "ftp"
     return {"ok": True, "dest": f"{scheme}://{username}@{host}:{port}/{remote_path.strip('/') + '/' if remote_path.strip() else ''}{archive.name}"}
 
+
+
+# ---------------------------------------------------------------------------
+# Background backup jobs + schedules
+# ---------------------------------------------------------------------------
+import threading as _threading
+
+_JOB_FILE = "backup_jobs.json"
+
+
+def _jobs_path() -> Path:
+    p = get_settings().data_dir / _JOB_FILE
+    return p
+
+
+def _load_jobs() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(_jobs_path().read_text())
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_jobs(jobs: list[dict[str, Any]]) -> None:
+    try:
+        _jobs_path().write_text(json.dumps(jobs[-100:], indent=2))
+    except OSError:
+        pass
+
+
+def list_backup_jobs(username: str = "") -> list[dict[str, Any]]:
+    jobs = _load_jobs()
+    if username:
+        jobs = [j for j in jobs if j.get("username") == username]
+    return sorted(jobs, key=lambda j: j.get("started") or "", reverse=True)[:20]
+
+
+def start_backup_job(username: str, kind: str, runner, label: str) -> dict[str, Any]:
+    """Launch a backup creation in a background thread; returns the job."""
+    job = {
+        "id": time.strftime("%Y%m%d%H%M%S", time.gmtime()) + "-" + username,
+        "username": username,
+        "kind": kind,
+        "label": label,
+        "status": "running",
+        "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "finished": None,
+        "message": None,
+    }
+    jobs = _load_jobs()
+    jobs.append(job)
+    _save_jobs(jobs)
+
+    def _run() -> None:
+        try:
+            result = runner()
+            job["status"] = "done"
+            job["message"] = result.get("name") if isinstance(result, dict) else "done"
+        except Exception as exc:  # noqa: BLE001
+            job["status"] = "failed"
+            job["message"] = str(exc)
+        job["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        all_jobs = _load_jobs()
+        for i, j in enumerate(all_jobs):
+            if j.get("id") == job["id"]:
+                all_jobs[i] = job
+                break
+        _save_jobs(all_jobs)
+
+    _threading.Thread(target=_run, daemon=True).start()
+    return job
+
+
+def _schedules_path() -> Path:
+    d = get_settings().data_dir / "backup_schedules"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_schedule(username: str) -> dict[str, Any]:
+    try:
+        data = json.loads((_schedules_path() / f"{username}.json").read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_schedule(username: str, sched: dict[str, Any]) -> None:
+    clean = {k: bool(sched.get(k)) for k in ("daily", "weekly", "monthly")}
+    clean["enabled"] = any(clean.values())
+    (_schedules_path() / f"{username}.json").write_text(json.dumps(clean, indent=2))
+
+
+def run_due_schedules() -> list[str]:
+    """Create full-account backups for users whose schedules are due.
+    A schedule is due when no backup tagged with it exists within its period."""
+    from .users import list_hosting_users
+
+    notes: list[str] = []
+    now = time.time()
+    periods = {"daily": 86400, "weekly": 7 * 86400, "monthly": 30 * 86400}
+    for meta in list_hosting_users():
+        username = str(meta.get("username") or "")
+        if not username:
+            continue
+        sched = get_schedule(username)
+        for kind, period in periods.items():
+            if not sched.get(kind):
+                continue
+            rows = list_backups(username)
+            newest = 0.0
+            for row in rows:
+                try:
+                    mfest = _read_manifest(Path(row["path"]))
+                except Exception:
+                    continue
+                if mfest.get("schedule") != kind:
+                    continue
+                try:
+                    newest = max(newest, Path(row["path"]).stat().st_mtime)
+                except OSError:
+                    pass
+            if now - newest < period:
+                continue
+            try:
+                start_backup_job(
+                    username,
+                    f"scheduled-{kind}",
+                    lambda u=username, k=kind: create_account_backup(u, schedule=k),
+                    f"scheduled {kind} account backup",
+                )
+                notes.append(f"{username}: {kind} backup started")
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"{username}: {kind} backup failed to start: {exc}")
+    return notes

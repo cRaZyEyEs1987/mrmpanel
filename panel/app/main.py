@@ -3735,6 +3735,8 @@ def _render_backups_page(request: Request, username: str, prefix: str) -> HTMLRe
                 str(s.get("domain") or "") for s in sites.list_sites_for_user(username) if s.get("domain")
             }),
             backup_list=site_backups.list_backups(username),
+            job_list=site_backups.list_backup_jobs(username),
+            schedule=site_backups.get_schedule(username),
             keep_per_site=site_backups.DEFAULT_KEEP_PER_SITE,
             url_prefix=prefix,
             ok=flash_ok,
@@ -3917,6 +3919,31 @@ async def admin_backups_restore(request: Request, name: str = Form("")):
     return RedirectResponse("/backups", status_code=303)
 
 
+@app.post("/u/backups/schedule")
+async def user_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form("")):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    site_backups.save_schedule(gate["username"], {"daily": daily, "weekly": weekly, "monthly": monthly})
+    on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
+    request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
+    return RedirectResponse("/u/backups", status_code=303)
+
+
+@app.post("/backups/schedule")
+async def admin_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    site_backups.save_schedule(username, {"daily": daily, "weekly": weekly, "monthly": monthly})
+    on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
+    request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
+    return RedirectResponse("/backups", status_code=303)
+
+
 @app.post("/u/backups/create")
 async def user_backups_create(
     request: Request,
@@ -4002,6 +4029,7 @@ def _backup_sweeper_loop() -> None:
     while True:
         try:
             site_backups.sweep_expired_backups()
+            site_backups.run_due_schedules()
         except Exception:  # noqa: BLE001
             pass
         _t.sleep(3600)

@@ -183,7 +183,44 @@
   </div>
 </section>
 
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2 style="margin-top:0">Automatic backups</h2>
+  <p class="muted">Full account backups taken automatically. Each option is independent — enable any combination.</p>
+  <form method="post" action="{{ url_prefix }}/schedule" style="display:flex;gap:1.5rem;align-items:center;flex-wrap:wrap">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="checkbox-row"><input type="checkbox" name="daily" value="1" {% if schedule.daily %}checked{% endif %}> <span><strong>Daily</strong> — every 24 hours</span></label>
+    <label class="checkbox-row"><input type="checkbox" name="weekly" value="1" {% if schedule.weekly %}checked{% endif %}> <span><strong>Weekly</strong> — every 7 days</span></label>
+    <label class="checkbox-row"><input type="checkbox" name="monthly" value="1" {% if schedule.monthly %}checked{% endif %}> <span><strong>Monthly</strong> — every 30 days</span></label>
+    <button type="submit">Save schedule</button>
+  </form>
+</section>
+
+{% if job_list %}
+<section class="card-form" style="margin-top:1.5rem">
+  <h2 style="margin-top:0">Backup jobs</h2>
+  <table>
+    <thead><tr><th>Started</th><th>Job</th><th>Status</th><th>Result</th></tr></thead>
+    <tbody>
+    {% for j in job_list %}
+      <tr>
+        <td>{{ j.started }}</td>
+        <td>{{ j.label }}</td>
+        <td>
+          {% if j.status == 'running' %}<span class="pill warn">⟳ running</span>
+          {% elif j.status == 'done' %}<span class="pill ok">done</span>
+          {% else %}<span class="pill bad">failed</span>{% endif %}
+        </td>
+        <td class="muted">{{ j.message or '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 <script>
+{% if job_list and job_list[0].status == 'running' %}setTimeout(function(){ location.reload(); }, 5000);{% endif %}
 (function () {
   // cascade: picking a domain filters the site list to that domain's sites
   var domainSelect = document.getElementById("backup-domain-select");
