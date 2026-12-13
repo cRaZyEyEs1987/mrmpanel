@@ -52,16 +52,27 @@
 
 <section class="card-form">
   <h2>Enable DKIM</h2>
-  <form method="post" action="/mail/dkim" class="grid-form">
+  <form method="get" action="/mail" class="grid-form" style="margin-bottom:0.5rem">
     <label>Domain
-      <select name="domain" required>
+      <select name="domain" onchange="this.form.submit()">
         {% for item in managed_domains %}
         <option value="{{ item.domain }}" {% if item.domain == selected_domain %}selected{% endif %}>{{ item.domain }}</option>
         {% endfor %}
       </select>
     </label>
-    <button type="submit">Generate DKIM</button>
   </form>
+  {% if selected_domain %}
+    {% if dkim_enabled %}
+      <p><span class="pill ok">✓ DKIM is enabled</span> <span class="muted">— a key exists for {{ selected_domain }} and the record is published. Nothing to do.</span></p>
+    {% else %}
+      <p><span class="pill bad">✗ DKIM missing</span> <span class="muted">— no key exists for {{ selected_domain }} yet.</span></p>
+      <form method="post" action="/mail/dkim" class="grid-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="domain" value="{{ selected_domain }}">
+        <button type="submit">Generate DKIM</button>
+      </form>
+    {% endif %}
+  {% endif %}
   {% if dkim_result %}<pre class="code">{{ dkim_result }}</pre>{% endif %}
 </section>
 

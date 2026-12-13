@@ -1278,6 +1278,7 @@ def _admin_mail_ctx(
         selected_domain=selected_domain,
         mail_status=status,
         guidance=mail.dns_guidance(selected_domain) if selected_domain else None,
+        dkim_enabled=bool((mail.mail_config_dir() / "opendkim" / selected_domain).exists()) if selected_domain else False,
         mailboxes=mail.list_mailboxes_for_domains(domain_names),
         error=error,
         ok=ok,
