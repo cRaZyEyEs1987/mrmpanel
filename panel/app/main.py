@@ -3723,12 +3723,7 @@ async def user_databases_page(request: Request):
     )
 
 
-@app.get("/u/backups", response_class=HTMLResponse)
-async def user_backups_page(request: Request):
-    gate = require_hosting_user(request)
-    if isinstance(gate, RedirectResponse):
-        return gate
-    username = gate["username"]
+def _render_backups_page(request: Request, username: str, prefix: str) -> HTMLResponse:
     flash_ok = request.session.pop("u_backups_ok", None)
     flash_error = request.session.pop("u_backups_error", None)
     return templates.TemplateResponse(request, 
@@ -3741,10 +3736,185 @@ async def user_backups_page(request: Request):
             }),
             backup_list=site_backups.list_backups(username),
             keep_per_site=site_backups.DEFAULT_KEEP_PER_SITE,
+            url_prefix=prefix,
             ok=flash_ok,
             error=flash_error,
         ),
     )
+
+
+@app.get("/backups", response_class=HTMLResponse)
+async def admin_backups_page(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        request.session["users_error"] = "Pick a hosting user in the Working-in menu first — backups belong to accounts."
+        return RedirectResponse("/users", status_code=303)
+    return _render_backups_page(request, username, "/backups")
+
+
+@app.get("/u/backups", response_class=HTMLResponse)
+async def user_backups_page(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    return _render_backups_page(request, gate["username"], "/u/backups")
+
+
+@app.post("/backups/create")
+async def admin_backups_create(
+    request: Request,
+    site_id: str = Form(""),
+    scope: str = Form("site"),
+    destination: str = Form("local"),
+    ssh_host: str = Form(""),
+    ssh_port: str = Form("22"),
+    ssh_username: str = Form(""),
+    ssh_password: str = Form(""),
+    ssh_path: str = Form(""),
+    ftp_host: str = Form(""),
+    ftp_port: str = Form("21"),
+    ftp_username: str = Form(""),
+    ftp_password: str = Form(""),
+    ftp_path: str = Form(""),
+    ftp_tls: str = Form(""),
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    try:
+        if scope == "account":
+            result = site_backups.create_account_backup(username)
+            what = f"full account ({result.get('site_count')} site(s))"
+        else:
+            result = site_backups.create_backup(username, site_id.strip())
+            what = str(result.get("domain") or "site")
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = str(exc)
+        return RedirectResponse("/backups", status_code=303)
+
+    archive_name = str(result.get("name") or "")
+    base_msg = f"Backup created for {what}: {archive_name}"
+
+    if destination == "download":
+        return RedirectResponse(f"/backups/download/{archive_name}", status_code=303)
+
+    if destination in {"ssh", "ftp"}:
+        try:
+            from pathlib import Path as _Path
+
+            archive = _Path(str(result.get("path") or ""))
+            if destination == "ssh":
+                pushed = site_backups.push_archive_ssh(
+                    archive,
+                    host=ssh_host,
+                    port=int(ssh_port or 22),
+                    username=ssh_username,
+                    password=ssh_password,
+                    remote_path=ssh_path,
+                )
+            else:
+                pushed = site_backups.push_archive_ftp(
+                    archive,
+                    host=ftp_host,
+                    port=int(ftp_port or 21),
+                    username=ftp_username,
+                    password=ftp_password,
+                    remote_path=ftp_path,
+                    use_tls=ftp_tls == "on",
+                )
+            request.session["u_backups_ok"] = f"{base_msg} — sent to {pushed.get('dest')}"
+        except Exception as exc:  # noqa: BLE001
+            request.session["u_backups_error"] = (
+                f"{base_msg} — the archive is stored on this server, "
+                f"but sending it failed: {exc}"
+            )
+        return RedirectResponse("/backups", status_code=303)
+
+    v = result.get("verify") if isinstance(result.get("verify"), dict) else {}
+    vflag = " — verified intact" if v.get("ok") else (" — WARNING: verification failed: " + str(v.get("error")) if v.get("error") else "")
+    request.session["u_backups_ok"] = base_msg + (
+        " (includes database)" if result.get("has_database") else ""
+    ) + vflag
+    return RedirectResponse("/backups", status_code=303)
+
+
+
+
+@app.post("/backups/verify/{name}")
+async def admin_backups_verify(request: Request, name: str):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    try:
+        result = site_backups.verify_backup(username, name)
+        if result.get("ok"):
+            request.session["u_backups_ok"] = f"{name} verified — archive is intact ({result.get('file_count', 0)} files)"
+        else:
+            request.session["u_backups_error"] = f"{name} FAILED verification: {result.get('error') or 'unknown problem'} — do not rely on this backup"
+    except FileNotFoundError:
+        request.session["u_backups_error"] = "Backup not found"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = f"Verification failed: {exc}"
+    return RedirectResponse("/backups", status_code=303)
+
+
+@app.get("/backups/download/{name}")
+async def admin_backups_download(request: Request, name: str):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    try:
+        path = site_backups.get_backup_file(username, name)
+    except (FileNotFoundError, ValueError):
+        return RedirectResponse("/backups", status_code=303)
+    return FileResponse(str(path), filename=name, media_type="application/gzip")
+
+
+@app.post("/backups/delete")
+async def admin_backups_delete(request: Request, name: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    try:
+        site_backups.delete_backup(username, name)
+        request.session["u_backups_ok"] = f"Backup {name} deleted"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = f"Could not delete backup: {exc}"
+    return RedirectResponse("/backups", status_code=303)
+
+
+@app.post("/backups/restore")
+async def admin_backups_restore(request: Request, name: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    try:
+        result = site_backups.restore_backup(username, name.strip())
+        request.session["u_backups_ok"] = (
+            f"Restored {result.get('domain')}"
+            + (" including database" if result.get("database_restored") else "")
+        )
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_backups_error"] = f"Restore failed: {exc}"
+    return RedirectResponse("/backups", status_code=303)
 
 
 @app.post("/u/backups/create")

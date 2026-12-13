@@ -14,7 +14,7 @@
   {% if not site_list %}
   <p class="alert info">Deploy a site first. <a href="/u/sites">Open My sites</a>.</p>
   {% else %}
-  <form method="post" action="/u/backups/create" id="backup-create-form">
+  <form method="post" action="{{ url_prefix }}/create" id="backup-create-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <fieldset class="backup-choice">
@@ -156,19 +156,19 @@
             {% if b.expires_in_days > 1 %}{{ b.expires_in_days }} days{% elif b.expires_in_days == 1 %}tomorrow{% else %}today{% endif %}
           </td>
           <td class="row-actions">
-            <a href="/u/backups/download/{{ b.name }}">Download</a>
-            <form method="post" action="/u/backups/verify/{{ b.name }}" style="display:inline" title="Re-read this archive end to end and check it">
+            <a href="{{ url_prefix }}/download/{{ b.name }}">Download</a>
+            <form method="post" action="{{ url_prefix }}/verify/{{ b.name }}" style="display:inline" title="Re-read this archive end to end and check it">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn-muted">Verify</button>
             </form>
             {% if b.kind != 'account' %}
-            <form method="post" action="/u/backups/restore" style="display:inline" onsubmit="return confirm('Restore this backup over the live site files{% if b.has_database %} and database{% endif %}? This cannot be undone.');">
+            <form method="post" action="{{ url_prefix }}/restore" style="display:inline" onsubmit="return confirm('Restore this backup over the live site files{% if b.has_database %} and database{% endif %}? This cannot be undone.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="name" value="{{ b.name }}">
               <button type="submit">Restore</button>
             </form>
             {% endif %}
-            <form method="post" action="/u/backups/delete" style="display:inline" onsubmit="return confirm('Delete this backup archive?');">
+            <form method="post" action="{{ url_prefix }}/delete" style="display:inline" onsubmit="return confirm('Delete this backup archive?');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="name" value="{{ b.name }}">
               <button type="submit" class="danger">Delete</button>

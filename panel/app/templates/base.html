@@ -63,6 +63,7 @@
         <a href="/mail" class="nav-child dim">Mail <span class="badge">off</span></a>
         {% endif %}
         <a href="/plugins" class="nav-child {% if request.url.path.startswith('/plugins') %}active{% endif %}">Plugins</a>
+        <a href="/backups" class="nav-child {% if request.url.path.startswith('/backups') %}active{% endif %}">Backups</a>
       </nav>
       {% else %}
       <p class="nav-empty">Create a user to unlock account tools.</p>
