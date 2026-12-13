@@ -3723,7 +3723,7 @@ async def user_databases_page(request: Request):
     )
 
 
-def _render_backups_page(request: Request, username: str, prefix: str) -> HTMLResponse:
+def _render_backups_page(request: Request, username: str, prefix: str, section: str = "main") -> HTMLResponse:
     flash_ok = request.session.pop("u_backups_ok", None)
     flash_error = request.session.pop("u_backups_error", None)
     return templates.TemplateResponse(request, 
@@ -3739,6 +3739,7 @@ def _render_backups_page(request: Request, username: str, prefix: str) -> HTMLRe
             schedule=site_backups.get_schedule(username),
             keep_per_site=site_backups.DEFAULT_KEEP_PER_SITE,
             url_prefix=prefix,
+            section=section,
             ok=flash_ok,
             error=flash_error,
         ),
@@ -3942,6 +3943,49 @@ async def admin_backups_schedule(request: Request, daily: str = Form(""), weekly
     on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
     request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
     return RedirectResponse("/backups", status_code=303)
+
+
+
+def _section_routes():
+    pass
+
+
+@app.get("/backups/schedule", response_class=HTMLResponse)
+async def admin_backups_schedule_page(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    u = selected_admin_user(request)
+    if not u:
+        return RedirectResponse("/users", status_code=303)
+    return _render_backups_page(request, u, "/backups", "schedule")
+
+
+@app.get("/backups/report", response_class=HTMLResponse)
+async def admin_backups_report_page(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    u = selected_admin_user(request)
+    if not u:
+        return RedirectResponse("/users", status_code=303)
+    return _render_backups_page(request, u, "/backups", "report")
+
+
+@app.get("/u/backups/schedule", response_class=HTMLResponse)
+async def user_backups_schedule_page(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    return _render_backups_page(request, gate["username"], "/u/backups", "schedule")
+
+
+@app.get("/u/backups/report", response_class=HTMLResponse)
+async def user_backups_report_page(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    return _render_backups_page(request, gate["username"], "/u/backups", "report")
 
 
 @app.post("/u/backups/create")

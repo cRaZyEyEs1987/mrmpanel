@@ -9,6 +9,7 @@
 {% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
 
 {% if features.web %}
+{% if section == "main" %}
 <section class="card-form">
   <h2>Create backup</h2>
   {% if not site_list %}
@@ -115,6 +116,7 @@
   {% endif %}
 </section>
 
+{% if section == "main" %}
 <section class="ops-section" style="margin-top:1.5rem">
   <h2>Archives</h2>
   <div class="table-wrap">
@@ -182,8 +184,12 @@
     </table>
   </div>
 </section>
+{% endif %}
 
 
+
+{% endif %}
+{% if section == "schedule" %}
 <section class="card-form" style="margin-top:1.5rem">
   <h2 style="margin-top:0">Automatic backups</h2>
   <p class="muted">Full account backups taken automatically. Each option is independent — enable any combination.</p>
@@ -195,7 +201,10 @@
     <button type="submit">Save schedule</button>
   </form>
 </section>
+{% endif %}
 
+
+{% if section == "report" %}
 {% if job_list %}
 <section class="card-form" style="margin-top:1.5rem">
   <h2 style="margin-top:0">Backup progress &amp; history</h2>
@@ -220,6 +229,10 @@
   </table>
 </section>
 {% endif %}
+{% else %}
+<section class="card-form" style="margin-top:1.5rem"><p class="muted">No backup jobs yet.</p></section>
+{% endif %}
+
 
 <script>
 {% if job_list and job_list[0].status == 'running' %}setTimeout(function(){ location.reload(); }, 5000);{% endif %}
