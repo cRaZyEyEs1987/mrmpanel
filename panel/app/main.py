@@ -37,6 +37,7 @@ from .services import (
     sites,
     spam,
     stacks,
+    statuscache,
     updates,
     users,
     webmail_sso,
@@ -287,6 +288,20 @@ async def admin_select_user(
 
 # ── Admin routes ───────────────────────────────────────────────────────
 
+# Expensive dashboard probes (docker stats, systemctl, DNS, openssl) are
+# refreshed in the background; page loads read snapshots instead of shelling
+# out per request.
+statuscache.register(
+    "hostname_ssl",
+    lambda: certs.hostname_ssl_status(load_features().get("hostname") or ""),
+    300,
+)
+statuscache.register("network_health", server_health.network_health, 60)
+statuscache.register("infra_rows", runtime.infra_service_rows, 30)
+statuscache.register("panel_http", panel_http.panel_http_status, 60)
+statuscache.register("site_rows", runtime.site_runtime_rows, 30)
+statuscache.register("mail_gaps", runtime.mail_security_gaps, 120)
+
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
@@ -294,12 +309,12 @@ async def dashboard(request: Request):
     if isinstance(gate, RedirectResponse):
         return gate
     features = load_features()
-    hostname_ssl = certs.hostname_ssl_status(features.get("hostname") or "")
+    hostname_ssl = statuscache.get("hostname_ssl")
     connection = connection_status(request)
     flash_ok = request.session.pop("dash_ok", None)
     flash_error = request.session.pop("dash_error", None)
     mail_svc = runtime.mail_service_status() if features.get("mail") else None
-    gaps = runtime.mail_security_gaps() if features.get("mail") else []
+    gaps = statuscache.get("mail_gaps") if features.get("mail") else []
     refresh = request.query_params.get("refresh_updates") == "1"
     try:
         updates_info = updates.updates_status(refresh=refresh)
@@ -315,11 +330,11 @@ async def dashboard(request: Request):
             request,
             hostname_ssl=hostname_ssl,
             connection=connection,
-            network_health=server_health.network_health(),
+            network_health=statuscache.get("network_health"),
             mail_service=mail_svc,
-            infra_services=runtime.infra_service_rows(),
-            panel_http=panel_http.panel_http_status(),
-            site_runtime=runtime.site_runtime_rows() if features.get("web") else [],
+            infra_services=statuscache.get("infra_rows"),
+            panel_http=statuscache.get("panel_http"),
+            site_runtime=statuscache.get("site_rows") if features.get("web") else [],
             mail_security_gaps=gaps,
             updates_info=updates_info,
             flash_ok=flash_ok,
@@ -345,6 +360,7 @@ async def mail_service_control(request: Request, action: str):
             request.session["dash_error"] = result.get("error") or f"Mail {action} failed"
     except Exception as exc:
         request.session["dash_error"] = str(exc)
+    statuscache.invalidate("infra_rows")
     return RedirectResponse("/", status_code=303)
 
 
@@ -364,6 +380,7 @@ async def infra_service_control(request: Request, service_id: str, action: str):
             )
     except Exception as exc:
         request.session["dash_error"] = str(exc)
+    statuscache.invalidate("infra_rows")
     return RedirectResponse("/", status_code=303)
 
 
@@ -387,6 +404,7 @@ async def panel_http_control(request: Request, mode: str):
             request.session["dash_ok"] = "Public HTTP (:8080) re-enabled. " + note
     except Exception as exc:
         request.session["dash_error"] = str(exc)
+    statuscache.invalidate("panel_http")
     return RedirectResponse("/", status_code=303)
 
 
@@ -455,6 +473,7 @@ async def site_service_control(request: Request, site_id: str, action: str):
             )
     except Exception as exc:
         request.session["dash_error"] = str(exc)
+    statuscache.invalidate("site_rows")
     return RedirectResponse("/", status_code=303)
 
 
