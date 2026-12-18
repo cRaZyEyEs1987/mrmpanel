@@ -17,19 +17,24 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 > an SMTP smarthost; verify backups with a restore soak before you rely on them.
 > Use at your own risk — there is no warranty.
 
-**Current release:** 0.4.0  
-**Docs / install guides (human-readable):** https://hostingandstuff.online  
+**Current release:** [latest on GitHub](https://github.com/cRaZyEyEs1987/mrmpanel/releases/latest)  
+**Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
-**0.4.0 highlights:** dependency refresh with zero known CVEs (pip-audit in CI), brute-force login throttling, databases bound to localhost by default, git-deploy webhook hardening, python3.12 on EL9, GitHub-release-based installs/upgrades, pytest + GitHub Actions CI  
-**Safety rollback (last 0.1.x):** tag [`v0.1.45`](https://github.com/cRaZyEyEs1987/mrmpanel/releases/tag/v0.1.45)
+**0.4.x highlights:** full backup system — scheduled backups with integrity verification, offsite SSH/FTP delivery, account-wide archives, and job history; cascade user deletion with ownership review; automatic DKIM/DMARC provisioning; redesigned DNS record editor; background-cached dashboard (5 s → 0.15 s page loads); brute-force login throttling; databases bound to localhost by default; zero known CVEs (pip-audit in CI)
+
+**Videos:**
+
+- [mrmpanel Explained — full feature tour](https://youtu.be/tbgI4mJIiEM)
+- [Install walkthrough](https://youtu.be/5Ygnk5GsCw8)
 
 Compare panels, VPS picks, and mail caveats on the public site:
 
-- [Install on Ubuntu 24.04](https://hostingandstuff.online/install/ubuntu-24-04/)
-- [CyberPanel vs mrmpanel](https://hostingandstuff.online/compare/cyberpanel-vs-mrmpanel/)
-- [Hestia vs mrmpanel](https://hostingandstuff.online/compare/hestia-vs-mrmpanel/)
-- [Cheap VPS for a WordPress panel](https://hostingandstuff.online/compare/cheap-vps-wordpress-panel/)
-- [Changelog / notes](https://hostingandstuff.online/notes/)
+- [Install on Ubuntu 24.04](https://mrmpanel.hostingandstuff.online/install/ubuntu-24-04/)
+- [cPanel alternative](https://mrmpanel.hostingandstuff.online/compare/cpanel-alternative/)
+- [CyberPanel vs mrmpanel](https://mrmpanel.hostingandstuff.online/compare/cyberpanel-vs-mrmpanel/)
+- [Hestia vs mrmpanel](https://mrmpanel.hostingandstuff.online/compare/hestia-vs-mrmpanel/)
+- [Cheap VPS for a WordPress panel](https://mrmpanel.hostingandstuff.online/compare/cheap-vps-wordpress-panel/)
+- [Changelog](https://mrmpanel.hostingandstuff.online/changelog/) / [notes](https://mrmpanel.hostingandstuff.online/notes/)
 
 ## Requirements
 
@@ -95,11 +100,13 @@ release. To pin an exact release for a reproducible box, set
   mirror (backup first) from the admin dashboard
 - **Hosting plans** — disk / domains / sites / mailboxes quotas (Infinite =
   unlimited); soft caps plus OS disk quota when usrquota is available
-- **Backups** — scheduled (systemd timer), retention, optional rsync/S3 offsite,
-  verify, dashboard status; same-server restore for upgrades
+- **Backups** — scheduled (systemd timer) with integrity verification, retention,
+  optional offsite delivery to SSH/FTP/rsync/S3 destinations, job history with
+  per-run outcomes, verify, dashboard status; same-server restore for upgrades
 - **File manager** — browse/edit/upload under `/home/<user>` (admin + owning user)
-- **Site backups (users)** — create / download / restore / delete per-site archives
-  (files + linked DB) under `/home/<user>/backups/`
+- **Site backups (users)** — create / download / restore / delete per-site and
+  account-wide archives (files + linked DBs) under `/home/<user>/backups/`,
+  with integrity verification and offsite delivery
 - **Database UI** — Adminer at `https://<domain>/dbadmin/` with one-click open
 - **Hosting users** with jailed SSH/SFTP and `/home/<user>/…` layouts
 - **Domains** owned by accounts (including separately owned subdomains)
@@ -157,9 +164,11 @@ registrar.
 bash scripts/publish-release.sh
 ```
 
-Runs the tests, tags the release (`v<MRMPANEL_VERSION>`) and pushes — GitHub
-is the distribution source, so that is the whole publish step. Create the
-release notes entry on GitHub afterwards.
+Runs the tests, tags the release (`v<MRMPANEL_VERSION>`), pushes, and creates
+the GitHub release notes automatically (needs the `gh` CLI authenticated once
+via `gh auth login`; a GitHub Actions workflow also creates the release on any
+tag push as a backstop). GitHub is the distribution source, so that is the
+whole publish step.
 
 On an installed server, re-run the install script with `--force` (and the same
 features) to upgrade.
