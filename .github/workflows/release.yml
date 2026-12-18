@@ -1,0 +1,28 @@
+name: release
+
+# Creates a GitHub Release with auto-generated notes whenever a version tag is
+# pushed — regardless of which machine pushed it. Backstop for the local
+# publish-release.sh step, so the Releases page can never drift behind tags again.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists — skipping"
+          else
+            gh release create "$TAG" --generate-notes --title "mrmpanel $TAG"
+          fi
