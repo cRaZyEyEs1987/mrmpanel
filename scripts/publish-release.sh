@@ -54,8 +54,16 @@ echo "[release] pushing main + tag…"
 git push origin main
 git push origin "$TAG"
 
-echo "[release] done — create the GitHub release notes page at:"
-echo "  https://github.com/cRaZyEyEs1987/mrmpanel/releases/new?tag=${TAG}"
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  echo "[release] creating GitHub release notes…"
+  gh release create "$TAG" --generate-notes --title "mrmpanel ${TAG}" && \
+    echo "[release] GitHub release published" || \
+    echo "warning: GitHub release creation failed — create manually for ${TAG}" >&2
+else
+  echo "[release] gh CLI missing or not authenticated — skipping GitHub release."
+  echo "          Install gh and run 'gh auth login' once to automate this step."
+fi
+echo "[release] done"
 echo
 echo "NOTE: install.sh on the download site must match the repo copy."
 echo "      Sync it if outdated: sites serve /install.sh statically."
