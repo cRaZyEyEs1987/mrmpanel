@@ -1,10 +1,12 @@
 id: node-next
+family: node
+variant: Next.js
 name: Next.js
 description: Next.js Node application (bring your own build or use starter)
 category: node
 requires: []
 image: "node:{version}-alpine"
-versions: ["18", "20", "22"]
+versions: ["18", "20", "22", "24"]
 default_version: "22"
 runtime_version_label: "Node version"
 app_version_label: "Next.js version"
@@ -12,15 +14,15 @@ default_app_version: "15"
 # ``php`` key is the runtime matrix (Node here); same shape as WordPress.
 app_versions:
   - id: "16"
-    php: ["20", "22"]
-    next: "16.0.7"
+    php: ["20", "22", "24"]
+    next: "16.5.3"
     react: "^19.0.0"
   - id: "15"
-    php: ["18", "20", "22"]
-    next: "15.5.7"
+    php: ["18", "20", "22", "24"]
+    next: "15.5.31"
     react: "^19.0.0"
   - id: "14"
-    php: ["18", "20", "22"]
+    php: ["18", "20", "22", "24"]
     next: "14.2.35"
     react: "^18.3.1"
 container_port: 3000

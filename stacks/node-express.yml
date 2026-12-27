@@ -1,10 +1,12 @@
 id: node-express
+family: node
+variant: Express
 name: Node.js (Express)
 description: Node.js Express web app
 category: node
 requires: []
 image: "node:{version}-alpine"
-versions: ["18", "20", "22"]
+versions: ["18", "20", "22", "24"]
 default_version: "22"
 container_port: 3000
 workdir: /app

@@ -819,48 +819,97 @@ def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
         shutil.rmtree(stage, ignore_errors=True)
 
 
+_REMOTE_USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@-]*$")
+_REMOTE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])$")
+
+
+def _check_ssh_target(host: str, username: str) -> None:
+    """Reject values scp would read as an option or a local path. The panel runs
+    as root, so a "/" before the colon would copy to this server's filesystem."""
+    if not _REMOTE_HOST_RE.match(host):
+        raise ValueError("Invalid SSH host")
+    if not _REMOTE_USER_RE.match(username):
+        raise ValueError("Invalid SSH username")
+
+
+def _ssh_key_path(owner: str) -> Path:
+    if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$", owner or ""):
+        raise ValueError("Invalid account name")
+    return get_settings().data_dir / "backup_keys" / owner / "id_ed25519"
+
+
+def ssh_public_key(owner: str) -> str:
+    """Return the account's backup public key, creating the key pair on first use.
+    Each account has its own pair so one tenant cannot use another's access."""
+    key = _ssh_key_path(owner)
+    pub = key.with_name(key.name + ".pub")
+    if not key.is_file() or not pub.is_file():
+        key.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        key.unlink(missing_ok=True)
+        pub.unlink(missing_ok=True)
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C",
+             f"mrmpanel-backup-{owner}", "-f", str(key)],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+    return pub.read_text().strip()
+
+
 def push_archive_ssh(
     archive: Path,
     *,
     host: str,
     port: int = 22,
     username: str,
-    password: str,
+    password: str = "",
     remote_path: str = "",
+    key_owner: str = "",
 ) -> dict[str, Any]:
-    """Copy one archive to a remote host over SSH (scp). The password is used
-    for this transfer only and is never stored. Requires sshpass on the host."""
+    """Copy one archive to a remote host over SSH (scp). Uses the password when
+    given (needs sshpass), otherwise the account's own backup key."""
     host = (host or "").strip()
     username = (username or "").strip()
     if not host or not username:
         raise ValueError("SSH host and username are required")
-    if not password:
-        raise ValueError("SSH password is required (keys are not supported yet)")
     try:
         port = int(port)
     except (TypeError, ValueError) as exc:
         raise ValueError("Invalid SSH port") from exc
     if not (1 <= port <= 65535):
         raise ValueError("Invalid SSH port")
-    if not shutil.which("sshpass"):
-        raise RuntimeError("sshpass is not installed on this server")
+    _check_ssh_target(host, username)
     if not shutil.which("scp"):
         raise RuntimeError("scp is not installed on this server")
     remote_dir = (remote_path or "").strip().rstrip("/")
     target = f"{username}@{host}:{remote_dir + '/' if remote_dir else ''}"
-    cmd = [
-        "sshpass", "-p", password,
-        "scp",
+    # -F /dev/null: never pick up root's SSH aliases or identities.
+    opts = [
+        "-F", "/dev/null",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", "ConnectTimeout=15",
         "-P", str(port),
-        str(archive),
-        target,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    env = None
+    if password:
+        if not shutil.which("sshpass"):
+            raise RuntimeError("sshpass is not installed on this server")
+        # Password goes through the environment so it never shows up in `ps`.
+        cmd = ["sshpass", "-e", "scp", "-o", "PubkeyAuthentication=no", *opts]
+        env = {**os.environ, "SSHPASS": password}
+    else:
+        if not key_owner:
+            raise ValueError("SSH password is required")
+        ssh_public_key(key_owner)
+        cmd = [
+            "scp", "-i", str(_ssh_key_path(key_owner)),
+            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", *opts,
+        ]
+    cmd += [str(archive), target]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "scp failed").strip()
-        detail = detail.replace(password, "***")
+        if password:
+            detail = detail.replace(password, "***")
         raise RuntimeError(detail[-400:])
     return {"ok": True, "dest": f"{username}@{host}:{remote_dir or '~'}/{archive.name}"}
 
@@ -1021,6 +1070,14 @@ def save_schedule(username: str, sched: dict[str, Any]) -> None:
         val = str(sched.get(key) or "").strip()
         if val:
             clean[key] = val
+    # The form never shows a saved password, so blank means "keep it" - but only
+    # for the same destination, so it is never sent to a different server.
+    old = get_schedule(username)
+    same = all(old.get(k) == clean.get(k) for k in ("destination", "host", "port", "username"))
+    if "password" not in clean and same and old.get("password") and not sched.get("use_key"):
+        clean["password"] = old["password"]
+    if sched.get("use_key"):
+        clean.pop("password", None)
     path = _schedules_path() / f"{username}.json"
     path.write_text(json.dumps(clean, indent=2))
     try:
@@ -1029,9 +1086,30 @@ def save_schedule(username: str, sched: dict[str, Any]) -> None:
         pass
 
 
+def _last_runs_path(username: str) -> Path:
+    d = get_settings().data_dir / "backup_schedule_state"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{username}.json"
+
+
+def _last_runs(username: str) -> dict[str, float]:
+    try:
+        data = json.loads(_last_runs_path(username).read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _record_run(username: str, kind: str) -> None:
+    data = _last_runs(username)
+    data[kind] = time.time()
+    _last_runs_path(username).write_text(json.dumps(data))
+
+
 def run_due_schedules() -> list[str]:
     """Create full-account backups for users whose schedules are due.
-    A schedule is due when no backup tagged with it exists within its period."""
+    Last-run times are stored separately because archives expire after
+    BACKUP_MAX_AGE_DAYS, which is shorter than the monthly period."""
     from .users import list_hosting_users
 
     notes: list[str] = []
@@ -1046,7 +1124,7 @@ def run_due_schedules() -> list[str]:
             if not sched.get(kind):
                 continue
             rows = list_backups(username)
-            newest = 0.0
+            newest = float(_last_runs(username).get(kind) or 0.0)
             for row in rows:
                 try:
                     mfest = _read_manifest(Path(row["path"]))
@@ -1063,6 +1141,7 @@ def run_due_schedules() -> list[str]:
             try:
                 def _run_scheduled(u=username, k=kind, sc=sched):
                     result = create_account_backup(u, schedule=k)
+                    _record_run(u, k)
                     dest = str(sc.get("destination") or "local")
                     if dest in {"ssh", "ftp"} and sc.get("host"):
                         archive = Path(str(result.get("path") or ""))
@@ -1070,10 +1149,12 @@ def run_due_schedules() -> list[str]:
                             port = int(sc.get("port") or (22 if dest == "ssh" else 21))
                         except ValueError:
                             port = 22 if dest == "ssh" else 21
+                        extra = {"key_owner": u} if dest == "ssh" else {}
                         push = (
                             push_archive_ssh if dest == "ssh" else push_archive_ftp
                         )(
                             archive,
+                            **extra,
                             host=str(sc.get("host")),
                             port=port,
                             username=str(sc.get("username") or ""),

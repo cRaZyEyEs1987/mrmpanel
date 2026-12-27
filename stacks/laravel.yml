@@ -1,13 +1,21 @@
 id: laravel
+family: php
+variant: Laravel
 name: Laravel
 description: Full Laravel application (Composer create-project + DB migrate)
 category: php
 requires: [mariadb]
 preferred_db: mariadb
 image: "webdevops/php-nginx:{version}"
-# create-project target; leave blank for latest stable
-laravel_version: ""
-versions: ["8.2", "8.3", "8.4"]
+app_version_label: "Laravel version"
+default_app_version: "13"
+# ``php`` is the runtime matrix, same shape as WordPress.
+app_versions:
+  - id: "13"
+    php: ["8.3", "8.4", "8.5"]
+  - id: "12"
+    php: ["8.2", "8.3", "8.4", "8.5"]
+versions: ["8.2", "8.3", "8.4", "8.5"]
 default_version: "8.3"
 container_port: 80
 workdir: /app

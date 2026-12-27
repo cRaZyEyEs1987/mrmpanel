@@ -1,4 +1,6 @@
 id: wordpress
+family: wordpress
+variant: WordPress
 name: WordPress
 description: WordPress CMS (auto DB + one-click admin setup)
 category: php

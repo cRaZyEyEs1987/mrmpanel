@@ -1,4 +1,6 @@
 id: python-fastapi
+family: python
+variant: FastAPI
 name: Python FastAPI
 description: FastAPI ASGI application
 category: python
@@ -15,8 +17,8 @@ env:
 starter_files:
   - path: requirements.txt
     content: |
-      fastapi==0.115.6
-      uvicorn[standard]==0.34.0
+      fastapi>=0.128,<1
+      uvicorn[standard]>=0.38,<1
   - path: main.py
     content: |
       from fastapi import FastAPI

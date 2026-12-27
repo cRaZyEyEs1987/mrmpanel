@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily check for new stack versions
+
+[Timer]
+OnBootSec=10min
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

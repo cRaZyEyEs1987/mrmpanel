@@ -1,10 +1,12 @@
 id: php-apache
+family: php
+variant: PHP (Apache)
 name: PHP (Apache)
 description: Classic PHP hosting with Apache
 category: php
 requires: []
 image: "php:{version}-apache"
-versions: ["8.0", "8.1", "8.2", "8.3"]
+versions: ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
 default_version: "8.3"
 container_port: 80
 workdir: /var/www/html

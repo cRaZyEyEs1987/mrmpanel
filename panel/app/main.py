@@ -66,6 +66,7 @@ app.add_middleware(
 BASE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 templates.env.globals["site_version"] = sites.site_display_version
+templates.env.filters["stack_families"] = stacks.stack_families
 templates.env.globals["format_limit"] = plans.format_limit
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
 
@@ -3755,6 +3756,13 @@ async def user_databases_page(request: Request):
     )
 
 
+def _backup_public_key(username: str) -> str:
+    try:
+        return site_backups.ssh_public_key(username)
+    except Exception:  # noqa: BLE001 - the page must still load without ssh-keygen
+        return "unavailable (ssh-keygen failed on this server)"
+
+
 def _render_backups_page(request: Request, username: str, prefix: str, section: str = "main") -> HTMLResponse:
     flash_ok = request.session.pop("u_backups_ok", None)
     flash_error = request.session.pop("u_backups_error", None)
@@ -3769,6 +3777,7 @@ def _render_backups_page(request: Request, username: str, prefix: str, section: 
             backup_list=site_backups.list_backups(username),
             job_list=site_backups.list_backup_jobs(username),
             schedule=site_backups.get_schedule(username),
+            ssh_public_key=_backup_public_key(username),
             keep_per_site=site_backups.DEFAULT_KEEP_PER_SITE,
             url_prefix=prefix,
             section=section,
@@ -3852,6 +3861,7 @@ async def admin_backups_create(
                     username=ssh_username,
                     password=ssh_password,
                     remote_path=ssh_path,
+                    key_owner=username,
                 )
             else:
                 pushed = site_backups.push_archive_ftp(
@@ -3953,25 +3963,25 @@ async def admin_backups_restore(request: Request, name: str = Form("")):
 
 
 @app.post("/u/backups/schedule")
-async def user_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form(""), destination: str = Form("local"), host: str = Form(""), port: str = Form(""), remote_username: str = Form(""), remote_password: str = Form(""), remote_path: str = Form("")):
+async def user_backups_schedule(request: Request, use_key: str = Form(""), daily: str = Form(""), weekly: str = Form(""), monthly: str = Form(""), destination: str = Form("local"), host: str = Form(""), port: str = Form(""), remote_username: str = Form(""), remote_password: str = Form(""), remote_path: str = Form("")):
     gate = require_hosting_user(request)
     if isinstance(gate, RedirectResponse):
         return gate
-    site_backups.save_schedule(gate["username"], {"daily": daily, "weekly": weekly, "monthly": monthly, "destination": destination, "host": host, "port": port, "username": remote_username, "password": remote_password, "path": remote_path})
+    site_backups.save_schedule(gate["username"], {"daily": daily, "weekly": weekly, "monthly": monthly, "destination": destination, "host": host, "port": port, "username": remote_username, "password": remote_password, "path": remote_path, "use_key": use_key})
     on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
     request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
     return RedirectResponse("/u/backups", status_code=303)
 
 
 @app.post("/backups/schedule")
-async def admin_backups_schedule(request: Request, daily: str = Form(""), weekly: str = Form(""), monthly: str = Form(""), destination: str = Form("local"), host: str = Form(""), port: str = Form(""), remote_username: str = Form(""), remote_password: str = Form(""), remote_path: str = Form("")):
+async def admin_backups_schedule(request: Request, use_key: str = Form(""), daily: str = Form(""), weekly: str = Form(""), monthly: str = Form(""), destination: str = Form("local"), host: str = Form(""), port: str = Form(""), remote_username: str = Form(""), remote_password: str = Form(""), remote_path: str = Form("")):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
     username = selected_admin_user(request)
     if not username:
         return RedirectResponse("/users", status_code=303)
-    site_backups.save_schedule(username, {"daily": daily, "weekly": weekly, "monthly": monthly, "destination": destination, "host": host, "port": port, "username": remote_username, "password": remote_password, "path": remote_path})
+    site_backups.save_schedule(username, {"daily": daily, "weekly": weekly, "monthly": monthly, "destination": destination, "host": host, "port": port, "username": remote_username, "password": remote_password, "path": remote_path, "use_key": use_key})
     on = [k for k, v in {"daily": daily, "weekly": weekly, "monthly": monthly}.items() if v]
     request.session["u_backups_ok"] = "Backup schedule saved: " + (", ".join(on) if on else "automatic backups off")
     return RedirectResponse("/backups", status_code=303)
@@ -4072,6 +4082,7 @@ async def user_backups_create(
                     username=ssh_username,
                     password=ssh_password,
                     remote_path=ssh_path,
+                    key_owner=username,
                 )
             else:
                 pushed = site_backups.push_archive_ftp(

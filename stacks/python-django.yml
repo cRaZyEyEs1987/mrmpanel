@@ -1,4 +1,6 @@
 id: python-django
+family: python
+variant: Django
 name: Python Django
 description: Django application (placeholder starter)
 category: python
@@ -18,8 +20,8 @@ db_env:
 starter_files:
   - path: requirements.txt
     content: |
-      django==5.1.4
-      psycopg[binary]==3.2.3
+      django>=5.2.20,<6
+      psycopg[binary]>=3.2.9,<4
   - path: manage.py
     content: |
       #!/usr/bin/env python

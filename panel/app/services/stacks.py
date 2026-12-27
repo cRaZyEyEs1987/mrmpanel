@@ -5,17 +5,20 @@ from typing import Any
 import yaml
 
 from ..config import get_settings, load_features
+from . import version_refresh
 
 
-def list_stacks(available_only: bool = True) -> list[dict[str, Any]]:
+def list_stacks(available_only: bool = True, refreshed: bool = True) -> list[dict[str, Any]]:
     features = load_features()
     stacks_dir = get_settings().stacks_dir
     results: list[dict[str, Any]] = []
     if not stacks_dir.exists():
         return results
+    overlay = version_refresh.load_overlay() if refreshed else {}
     for path in sorted(stacks_dir.glob("*.yml")):
         data = yaml.safe_load(path.read_text()) or {}
         data["_path"] = str(path)
+        data = version_refresh.apply_overlay(data, overlay)
         requires = data.get("requires") or []
         if available_only:
             ok = True
@@ -28,6 +31,33 @@ def list_stacks(available_only: bool = True) -> list[dict[str, Any]]:
                 continue
         results.append(data)
     return results
+
+
+# Picker order and wording. Stack ids are unchanged so existing sites keep working.
+FAMILIES = (
+    ("wordpress", "WordPress", "CMS with automatic database and admin setup", ("wordpress",)),
+    ("php", "PHP", "Plain PHP (nginx or Apache) or Laravel", ("php-nginx-fpm", "php-apache", "laravel")),
+    ("node", "Node.js", "Express or Next.js", ("node-express", "node-next")),
+    ("python", "Python", "Django, FastAPI or Flask", ("python-django", "python-fastapi", "python-flask")),
+    ("static", "Static", "HTML, CSS and JavaScript files", ("static-nginx",)),
+)
+
+
+def stack_families(stack_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group stacks for the picker; unknown families are listed after the known ones."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for stack in stack_list:
+        groups.setdefault(str(stack.get("family") or stack.get("id")), []).append(stack)
+    out = []
+    for fid, name, description, order in FAMILIES:
+        members = groups.pop(fid, None)
+        if members:
+            members.sort(key=lambda s: order.index(s["id"]) if s["id"] in order else len(order))
+            out.append({"id": fid, "name": name, "description": description, "stacks": members})
+    for fid, members in groups.items():
+        out.append({"id": fid, "name": members[0].get("name") or fid,
+                    "description": members[0].get("description") or "", "stacks": members})
+    return out
 
 
 def get_stack(stack_id: str) -> dict[str, Any] | None:
@@ -122,7 +152,7 @@ def starter_substitutions(
         elif entry.get("next"):
             subs.setdefault("next", str(entry["next"]))
     # Sensible fallbacks so templates never leave bare placeholders
-    subs.setdefault("next", "15.5.7")
+    subs.setdefault("next", "15.5.31")
     subs.setdefault("react", "^19.0.0")
     return subs
 

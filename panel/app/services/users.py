@@ -61,7 +61,11 @@ def grant_operator_access(path: Path, recursive: bool = True) -> None:
     def _walk(target: Path) -> tuple[list[Path], list[Path]]:
         dirs: list[Path] = []
         files: list[Path] = []
-        if target.is_symlink() or target.is_file():
+        # setfacl follows links: a tenant's link could point anywhere, and a
+        # container-only one (Laravel's public/storage) makes setfacl fail.
+        if target.is_symlink():
+            return dirs, files
+        if target.is_file():
             files.append(target)
             return dirs, files
         if not target.is_dir():
@@ -71,12 +75,14 @@ def grant_operator_access(path: Path, recursive: bool = True) -> None:
             for root, names, filenames in os.walk(target):
                 names[:] = [n for n in names if n != ".ssh"]
                 for name in names:
-                    dirs.append(Path(root) / name)
+                    if not (Path(root) / name).is_symlink():
+                        dirs.append(Path(root) / name)
                 for name in filenames:
-                    files.append(Path(root) / name)
+                    if not (Path(root) / name).is_symlink():
+                        files.append(Path(root) / name)
         else:
             for child in target.iterdir():
-                if child.name == ".ssh":
+                if child.name == ".ssh" or child.is_symlink():
                     continue
                 files.append(child)
         return dirs, files
@@ -385,9 +391,9 @@ def ensure_domain_dir(username: str, domain: str) -> Path:
     try:
         pw = pwd.getpwnam(username)
         for root, dirs, files in os.walk(path):
-            os.chown(root, pw.pw_uid, pw.pw_gid)
+            os.chown(root, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
             for name in dirs + files:
-                os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid)
+                os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid, follow_symlinks=False)
     except KeyError:
         pass
     grant_operator_access(path)

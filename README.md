@@ -111,7 +111,8 @@ release. To pin an exact release for a reproducible box, set
 - **Hosting users** with jailed SSH/SFTP and `/home/<user>/…` layouts
 - **Domains** owned by accounts (including separately owned subdomains)
 - **Sites** — WordPress (pick PHP 5.6–8.5 + compatible core, auto-install),
-  Laravel (Composer create-project), PHP, Node, Python stacks
+  Laravel (Composer create-project), PHP, Node, Python stacks, grouped by
+  language with version choices; a daily check adds new releases
 - **Databases** — MariaDB / PostgreSQL, site-linked or standalone
 - **Mail** — mailboxes under `/home/<user>/<email>/maildir`; optional SMTP
   **smarthost** relay in Settings for reliable outbound

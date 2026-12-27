@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.22"
+MRMPANEL_VERSION="0.4.23"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -933,6 +933,10 @@ admin = {
     "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 }
 path = data / "admin.json"
+# Upgrades run this again: keep 2FA and other settings already saved.
+if path.is_file():
+    admin = {**json.loads(path.read_text()), "salt": salt, "password_sha256": digest}
+    admin.pop("password_hash", None)
 path.write_text(json.dumps(admin, indent=2))
 path.chmod(0o600)
 print("admin bootstrap written")
@@ -1095,6 +1099,10 @@ install_systemd_unit() {
   chmod 600 /etc/mrmpanel/panel.env
   systemctl daemon-reload
   systemctl enable mrmpanel.service >/dev/null 2>&1 || true
+  install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-versions.service" /etc/systemd/system/mrmpanel-versions.service
+  install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-versions.timer" /etc/systemd/system/mrmpanel-versions.timer
+  systemctl daemon-reload
+  systemctl enable --now mrmpanel-versions.timer >/dev/null 2>&1 || warn "Could not enable the version check timer"
   systemctl enable mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   systemctl restart mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   # restart, not "enable --now": an upgrade must pick up the new panel code

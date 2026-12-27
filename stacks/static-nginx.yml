@@ -1,4 +1,6 @@
 id: static-nginx
+family: static
+variant: Static HTML
 name: Static (nginx)
 description: Serve static HTML/CSS/JS files
 category: static

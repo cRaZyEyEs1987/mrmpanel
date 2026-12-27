@@ -25,6 +25,17 @@ Verify an archive without restoring:
 sudo mrmpanel-backup --verify /var/backups/mrmpanel/mrmpanel-….tar.gz
 ```
 
+### Sending account backups to another server
+
+Backups can be copied to another server over SSH or FTP/FTPS.
+
+- **SSH with a key:** leave the password blank. The Backup and Backup schedule
+  pages show this account's public key; add it to `~/.ssh/authorized_keys` on
+  the remote server. Each account has its own key.
+- **SSH with a password:** manual transfers never store it. A scheduled backup
+  stores it in a root-only file. The page never shows it again; leaving the box
+  blank keeps it while the destination is unchanged.
+
 ### Scheduled backups (panel)
 
 In **Global settings → Backups**:

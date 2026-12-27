@@ -78,7 +78,7 @@
           <label>Username
             <input name="ssh_username" autocomplete="off">
           </label>
-          <label>Password
+          <label>Password <span class="muted tiny">(blank = use SSH key)</span>
             <input name="ssh_password" type="password" autocomplete="new-password">
           </label>
           <label>Remote folder <span class="muted tiny">(optional)</span>
@@ -86,6 +86,8 @@
           </label>
         </div>
         <p class="muted tiny">The password is used for this transfer only — it is never stored.</p>
+        <p class="muted tiny">For key login, leave the password blank and add this line to <code>~/.ssh/authorized_keys</code> on the remote server:</p>
+        <p class="tiny"><code style="word-break:break-all">{{ ssh_public_key }}</code></p>
       </div>
       <label class="radio-row">
         <input type="radio" name="destination" value="ftp">
@@ -216,11 +218,13 @@
     <label>Remote host<input name="host" value="{{ schedule.host or '' }}" placeholder="backup.example.com"></label>
     <label>Port<input name="port" value="{{ schedule.port or '' }}" placeholder="22 / 21"></label>
     <label>Username<input name="remote_username" value="{{ schedule.username or '' }}" autocomplete="off"></label>
-    <label>Password<input name="remote_password" type="password" value="{{ schedule.password or '' }}" autocomplete="new-password"></label>
+    <label>Password<input name="remote_password" type="password" value="" placeholder="{{ 'saved — blank keeps it' if schedule.password else 'blank = SSH key' }}" autocomplete="new-password"></label>
+    <label class="checkbox-row"><input type="checkbox" name="use_key" value="1"> <span>Forget the saved password and use the SSH key</span></label>
     <label>Remote folder<input name="remote_path" value="{{ schedule.path or '' }}" placeholder="optional"></label>
     </span>
     <button type="submit" style="align-self:end">Save schedule</button>
   </form>
+  <p class="muted tiny">SSH key for this account (add it to <code>~/.ssh/authorized_keys</code> on the remote server):<br><code style="word-break:break-all">{{ ssh_public_key }}</code></p>
 
 </section>
 {% endif %}

@@ -534,7 +534,7 @@ def deploy_site(
             domain_dir=domain_dir,
             db_info=db_info or {},
             php_version=chosen or default_version(stack) or "8.3",
-            laravel_version=str(stack.get("laravel_version") or "").strip(),
+            laravel_version=f"^{chosen_app}.0" if chosen_app else "",
             app_name=((app_opts or {}).get("app_name") or domain).strip() or domain,
             progress=progress,
         )
@@ -894,6 +894,22 @@ def _laravel_finalize(
     p(f"Laravel installed for http://{domain}", 96)
 
 
+def _wordpress_latest_patch(branch: str) -> str:
+    """``wp core download --version=7.1`` fetches 7.1.0, without its security
+    releases, so resolve a branch to its newest patch (7.1 -> 7.1.5)."""
+    if not re.fullmatch(r"\d+\.\d+", branch or ""):
+        return branch
+    try:
+        import httpx
+
+        res = httpx.get("https://api.wordpress.org/core/stable-check/1.0/", timeout=20)
+        res.raise_for_status()
+        found = [v for v in res.json() if v == branch or re.fullmatch(re.escape(branch) + r"\.\d+", v)]
+        return max(found, key=lambda v: [int(x) for x in v.split(".")], default=branch)
+    except Exception:  # noqa: BLE001 - offline: fall back to the branch release
+        return branch
+
+
 def _wordpress_cli_image(php_version: str, *, network: bool = False) -> str:
     """Resolve a wordpress:cli image.
 
@@ -1074,7 +1090,7 @@ def _wordpress_auto_install(
         return subprocess.run(cmd, capture_output=True, text=True)
 
     # Docker image tags can lag or a stale bind-mount can leave old core — sync from wordpress.org
-    want = (wp_core_version or "").strip()
+    want = _wordpress_latest_patch((wp_core_version or "").strip())
     p(f"Syncing WordPress core to {want or 'latest'} from wordpress.org…", 93)
     dl_args = ["core", "download", "--force", "--skip-content"]
     if want:

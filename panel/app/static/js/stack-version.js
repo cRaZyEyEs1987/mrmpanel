@@ -1,10 +1,20 @@
 (function () {
   function selectedStack(form) {
-    var choice = form.querySelector("[data-stack-choice]:checked");
     var stackInput = form.querySelector("[data-stack-select]");
-    if (choice && stackInput) {
-      stackInput.value = choice.value;
-      return choice;
+    var family = form.querySelector("[data-family-choice]:checked");
+    if (family && stackInput) {
+      var active = null;
+      form.querySelectorAll("[data-variant-field]").forEach(function (field) {
+        var mine = field.getAttribute("data-variant-field") === family.value;
+        var select = field.querySelector("select");
+        if (mine) active = select;
+        // A family with one stack needs no framework choice.
+        field.hidden = !mine || select.options.length < 2;
+      });
+      if (!active) return null;
+      var chosen = active.options[active.selectedIndex];
+      stackInput.value = chosen.value;
+      return chosen;
     }
     if (stackInput && stackInput.options) {
       return stackInput.options[stackInput.selectedIndex];
@@ -166,7 +176,7 @@
     if (stackSelect.tagName === "SELECT") {
       stackSelect.addEventListener("change", syncStack);
     }
-    form.querySelectorAll("[data-stack-choice]").forEach(function (choice) {
+    form.querySelectorAll("[data-family-choice], [data-variant-field] select").forEach(function (choice) {
       choice.addEventListener("change", syncStack);
     });
     var versionSelect = form.querySelector("[data-version-select]");
