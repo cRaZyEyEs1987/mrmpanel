@@ -173,7 +173,7 @@ def mirror_url() -> str:
 GITHUB_REPO = "cRaZyEyEs1987/mrmpanel"
 
 
-def installer_script_url() -> str:
+def installer_script_url(version: str = "") -> str:
     """URL of the bootstrap install.sh executed for in-panel upgrades.
 
     Defaults to the canonical copy in the GitHub repo — the mirror site's
@@ -183,7 +183,9 @@ def installer_script_url() -> str:
     override = os.environ.get("MRMPANEL_INSTALLER_URL", "").strip()
     if override:
         return override
-    return f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/install.sh"
+    # The installer of a tagged release, never the development branch.
+    ref = f"v{version}" if parse_version(version) else "main"
+    return f"https://raw.githubusercontent.com/{GITHUB_REPO}/{ref}/install.sh"
 
 
 def _fetch_github_version() -> str | None:
@@ -458,6 +460,10 @@ def run_panel_upgrade(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
     if not secrets.is_file():
         raise RuntimeError("Admin password file missing — cannot run non-interactive upgrade")
 
+    target = _fetch_github_version()
+    if not target and not os.environ.get("MRMPANEL_INSTALLER_URL"):
+        raise RuntimeError("Could not find the latest release on GitHub. Try again later.")
+
     progress("Backing up panel before upgrade…", 5)
     backup = _run(["mrmpanel-backup"], timeout=600)
     if backup.returncode != 0:
@@ -480,19 +486,20 @@ def run_panel_upgrade(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
         "echo \"=== panel upgrade $(date -u +%Y-%m-%dT%H:%M:%SZ) ===\"\n"
         f"export MRMPANEL_MIRROR={shlex.quote(mirror)}\n"
         f"export MRMPANEL_ADMIN_PASSWORD=\"$(tr -d '\\n' < {shlex.quote(str(secrets))})\"\n"
-        "unset MRMPANEL_VERSION\n"
+        f"export MRMPANEL_VERSION={shlex.quote(target or 'latest')}\n"
         "sleep 2\n"
-        f'curl -fsSL {shlex.quote(installer_script_url())} | bash -s -- {flag_str}\n'
+        f'curl -fsSL {shlex.quote(installer_script_url(target or ""))} | bash -s -- {flag_str}\n'
         "echo \"=== upgrade finished $(date -u +%Y-%m-%dT%H:%M:%SZ) ===\"\n"
     )
     script.chmod(0o700)
     progress("Launching upgrade outside the panel process (service will restart)…", 70)
-    subprocess.Popen(
-        ["bash", str(script)],
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    # Its own unit: restarting the panel service must not kill the upgrade.
+    started = _run(
+        ["systemd-run", "--collect", f"--unit=mrmpanel-upgrade-{int(time.time())}", "bash", str(script)],
+        timeout=30,
     )
+    if started.returncode != 0:
+        raise RuntimeError((started.stderr or "systemd-run failed")[-500:])
     try:
         _cache_path().unlink(missing_ok=True)
     except OSError:

@@ -5,7 +5,7 @@
   <div class="login-card">
     <img src="/static/img/logo.svg" alt="" class="login-logo" width="64" height="64">
     <h1>Authenticator code</h1>
-    <p class="muted">Enter the 6-digit code for admin account <strong>{{ pending_username }}</strong>.</p>
+    <p class="muted">Enter the 6-digit code for account <strong>{{ pending_username }}</strong>.</p>
     {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
     <form method="post" action="/login/totp">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

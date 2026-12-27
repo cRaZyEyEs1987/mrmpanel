@@ -6,7 +6,7 @@ import subprocess
 import time
 from typing import Any
 
-from . import sites
+from . import safefs, sites
 
 
 def get_site_logs(
@@ -119,7 +119,6 @@ def rebuild_site_container(site_id: str, username: str) -> dict[str, Any]:
     except subprocess.TimeoutExpired:
         raise RuntimeError("Stop timed out")
 
-    import shutil
 
     cache_dirs = [
         "node_modules",
@@ -137,7 +136,7 @@ def rebuild_site_container(site_id: str, username: str) -> dict[str, Any]:
         cache_path = files_path / dirname
         if cache_path.exists():
             try:
-                shutil.rmtree(cache_path, ignore_errors=True)
+                safefs.rmtree(cache_path)
                 cleared.append(dirname)
             except Exception:
                 pass

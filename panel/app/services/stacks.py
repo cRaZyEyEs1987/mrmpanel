@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import yaml
@@ -73,6 +74,30 @@ def stack_available(stack: dict[str, Any]) -> bool:
         if not features.get(req):
             return False
     return True
+
+
+# Upstream end-of-support dates. Still offered, but labelled.
+_EOL = {
+    "php": {"7.0": "2019-01-10", "7.1": "2019-12-01", "7.2": "2020-11-30", "7.3": "2021-12-06",
+            "7.4": "2022-11-28", "8.0": "2023-11-26", "8.1": "2025-12-31", "8.2": "2026-12-31"},
+    "node": {"16": "2023-09-11", "18": "2025-04-30", "20": "2026-04-30"},
+    "python": {"3.8": "2024-10-07", "3.9": "2025-10-31", "3.10": "2026-10-31"},
+    "next": {"13": "2024-12-21", "14": "2025-10-26"},
+}
+
+
+def eol_versions(stack: dict[str, Any]) -> dict[str, list[str]]:
+    """Runtime and app versions of a stack that no longer get security fixes."""
+    today = date.today().isoformat()
+    image = str(stack.get("image") or "")
+    runtime = "node" if image.startswith("node:") else "python" if image.startswith("python:") else (
+        "php" if "php" in image else ""
+    )
+    app = "next" if stack.get("id") == "node-next" else ""
+    return {
+        key: [v for v, when in _EOL.get(family, {}).items() if when < today]
+        for key, family in (("runtime", runtime), ("app", app))
+    }
 
 
 def stack_versions(stack: dict[str, Any]) -> list[str]:

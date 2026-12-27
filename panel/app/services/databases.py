@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -11,35 +12,26 @@ from .sites import new_db_credentials
 
 
 def _run_mariadb(sql: str) -> None:
-    from pathlib import Path
-
-    root_pw = Path("/var/lib/mrmpanel/secrets/mariadb_root_password").read_text().strip()
+    root_pw = (get_settings().data_dir / "secrets" / "mariadb_root_password").read_text().strip()
     for name in ("mrmpanel-mariadb", "compose-mariadb-1", "mariadb"):
-        cmd = [
-            "docker",
-            "exec",
-            "-i",
-            name,
-            "mariadb",
-            "-uroot",
-            f"-p{root_pw}",
-            "-e",
-            sql,
-        ]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        # SQL on stdin and the password in the environment: neither shows in `ps`.
+        cmd = ["docker", "exec", "-i", "-e", "MYSQL_PWD", name, "mariadb", "-uroot"]
+        r = subprocess.run(
+            cmd, input=sql, capture_output=True, text=True,
+            env={**os.environ, "MYSQL_PWD": root_pw},
+        )
         if r.returncode == 0:
             return
-    raise RuntimeError(f"MariaDB create failed: {r.stderr}")
+    raise RuntimeError(f"MariaDB command failed: {r.stderr}")
 
 
 def _run_postgres(sql: str) -> None:
-    cmd_base = ["docker", "exec", "-i"]
     for name in ("mrmpanel-postgres", "compose-postgres-1", "postgres"):
-        cmd = cmd_base + [name, "psql", "-U", "mrmpanel", "-c", sql]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = ["docker", "exec", "-i", name, "psql", "-U", "mrmpanel", "-v", "ON_ERROR_STOP=1"]
+        r = subprocess.run(cmd, input=sql, capture_output=True, text=True)
         if r.returncode == 0:
             return
-    raise RuntimeError(f"Postgres create failed: {r.stderr}")
+    raise RuntimeError(f"Postgres command failed: {r.stderr}")
 
 
 def create_database(engine: str, prefix: str = "site") -> dict[str, Any]:
@@ -64,6 +56,8 @@ def create_database(engine: str, prefix: str = "site") -> dict[str, Any]:
         # Create role + db
         _run_postgres(f"CREATE USER {user} WITH PASSWORD '{pw}';")
         _run_postgres(f"CREATE DATABASE {db} OWNER {user};")
+        # Other sites' logins must not be able to connect.
+        _run_postgres(f"REVOKE CONNECT ON DATABASE {db} FROM PUBLIC;")
         return {**creds, "engine": "postgres", "host": "mrmpanel-postgres", "port": "5432"}
     raise ValueError("engine must be mariadb or postgres")
 

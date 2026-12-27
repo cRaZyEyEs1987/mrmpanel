@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Two-factor login — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Two-factor login</h1>
+  <p class="muted">Ask for a 6-digit code from an authenticator app when you sign in.</p>
+</header>
+<section class="card-form">
+  {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+  {% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+  {% if enabled %}
+  <p class="alert ok">2FA is enabled.</p>
+  <form method="post" action="/u/security/disable" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+    <button type="submit" class="btn-danger">Disable 2FA</button>
+  </form>
+  {% elif pending %}
+  <p>Add this to your authenticator app, then enter the code it shows.</p>
+  <pre class="code">{{ pending.uri }}</pre>
+  <p class="muted tiny">Secret: <code>{{ pending.secret }}</code></p>
+  <form method="post" action="/u/security/confirm" class="grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>
+    <button type="submit">Enable</button>
+  </form>
+  {% else %}
+  <form method="post" action="/u/security/begin">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Begin 2FA setup</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

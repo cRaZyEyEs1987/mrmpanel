@@ -76,6 +76,12 @@
             </form>
           </td>
           <td>
+            {% if u.totp_enabled %}
+            <form method="post" action="/users/{{ u.username }}/2fa-reset" class="inline-plan">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn-muted">Reset 2FA</button>
+            </form>
+            {% endif %}
             <a href="/users/{{ u.username }}/delete" class="btn-danger btn-link">Delete…</a>
           </td>
         </tr>

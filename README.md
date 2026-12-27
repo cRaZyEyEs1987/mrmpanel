@@ -6,7 +6,7 @@ databases, DNS, SSL, and webmail from one admin UI.
 One host Docker engine, Traefik reverse proxy, one container per site hostname,
 optional shared mail/SQL/DNS. No Docker-in-Docker.
 
-> **Status: public beta.** mrmpanel works and is security-hardened, but it
+> **Status: public beta.** mrmpanel works, but it
 > is still early software — expect rough edges, test it on non-production
 > servers first, and please report what breaks. Try it, break it, tell us
 > what to fix.

@@ -56,6 +56,7 @@
       })
       .filter(Boolean);
     var def = opt.getAttribute("data-default") || "";
+    var eol = (opt.getAttribute("data-eol") || "").split(",");
     var apps = parseAppVersions(opt);
 
     versionSelect.innerHTML = "";
@@ -69,7 +70,7 @@
     versions.forEach(function (v) {
       var o = document.createElement("option");
       o.value = v;
-      o.textContent = v;
+      o.textContent = eol.indexOf(v) === -1 ? v : v + " (end of life)";
       if (v === def) o.selected = true;
       versionSelect.appendChild(o);
     });
@@ -123,7 +124,8 @@
     compatible.forEach(function (a) {
       var o = document.createElement("option");
       o.value = a.id;
-      o.textContent = a.id;
+      var appEol = (opt.getAttribute("data-app-eol") || "").split(",");
+      o.textContent = appEol.indexOf(a.id) === -1 ? a.id : a.id + " (end of life)";
       if (a.id === defApp) o.selected = true;
       appSelect.appendChild(o);
     });

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 from ..config import get_settings, load_features
+from . import safefs
 
 HOME_SUBDIRS = ("domains", "config", "mail", "plugins", "logs", "backups")
 JAIL_SHELL = "/usr/local/bin/mrmpanel-jail-shell"
@@ -88,14 +91,24 @@ def grant_operator_access(path: Path, recursive: bool = True) -> None:
         return dirs, files
 
     directories, plain_files = _walk(path)
+    # ACLs cannot be changed while a folder is locked against renames.
+    homes = get_settings().home_root
+    locks = [d for d in directories if d.parent.parent == homes]
+    with contextlib.ExitStack() as stack:
+        for directory in locks:
+            stack.enter_context(safefs.unlocked(directory))
+        _apply_acl(username, directories, plain_files)
+
+
+def _apply_acl(username: str, directories: list[Path], plain_files: list[Path]) -> None:
     targets = directories + plain_files
     for start in range(0, len(targets), 200):
         batch = targets[start : start + 200]
-        _run(["setfacl", "-m", f"u:{username}:rwX", *map(str, batch)])
+        _run(["setfacl", "-P", "-m", f"u:{username}:rwX", *map(str, batch)])
     # Default ACLs make access persistent for files and directories created later.
     for start in range(0, len(directories), 200):
         batch = directories[start : start + 200]
-        _run(["setfacl", "-m", f"d:u:{username}:rwx", *map(str, batch)])
+        _run(["setfacl", "-P", "-m", f"d:u:{username}:rwx", *map(str, batch)])
 
 
 def _user_meta_path(username: str) -> Path:
@@ -148,7 +161,11 @@ def list_hosting_users() -> list[dict]:
     for p in sorted(marker.glob("*.json")):
         data = json.loads(p.read_text())
         # Never expose password hash to templates accidentally — strip in copies for list
-        safe = {k: v for k, v in data.items() if k != "panel_password_hash"}
+        safe = {
+            k: v
+            for k, v in data.items()
+            if k not in {"panel_password_hash", "totp_secret", "totp_pending_secret"}
+        }
         users.append(safe)
     return users
 
@@ -200,6 +217,8 @@ def create_hosting_user(
         ensure_vmail_home_access(username)
     _ensure_sshd_match(username)
     _write_user_bashrc(home, username)
+
+    harden_home(username)
 
     meta = {
         "username": username,
@@ -316,6 +335,7 @@ def delete_hosting_user(
     path = _user_meta_path(username)
     if path.exists():
         path.unlink()
+    unlock_home(username)
     _remove_sshd_match(username)
     if remove_home:
         _run(["userdel", "-r", username])
@@ -385,16 +405,114 @@ def user_home(username: str) -> Path:
     return get_settings().home_root / username
 
 
-def ensure_domain_dir(username: str, domain: str) -> Path:
-    path = user_home(username) / "domains" / domain
-    path.mkdir(parents=True, exist_ok=True)
+def owner_ids(username: str) -> tuple[int, int] | None:
     try:
         pw = pwd.getpwnam(username)
-        for root, dirs, files in os.walk(path):
-            os.chown(root, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
-            for name in dirs + files:
-                os.chown(os.path.join(root, name), pw.pw_uid, pw.pw_gid, follow_symlinks=False)
     except KeyError:
+        return None
+    return pw.pw_uid, pw.pw_gid
+
+
+# Folders whose contents Docker mounts or root reads back. The user keeps full
+# access to what is inside, but cannot rename or replace the folders.
+LOCKED_SUBDIRS = ("domains", "config", "backups")
+
+
+def _set_aside(parent_fd: int, name: str) -> None:
+    """Move a planted link (or stray file) out of the way, keeping it visible."""
+    safe = f"{name}.unsafe-{int(time.time())}"
+    os.rename(name, safe, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+
+
+def _require_real_dir(parent_fd: int, name: str) -> None:
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        os.mkdir(name, 0o755, dir_fd=parent_fd)
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        _set_aside(parent_fd, name)
+        os.mkdir(name, 0o755, dir_fd=parent_fd)
+
+
+def harden_home(username: str) -> None:
+    """Make the mounted folders of a hosting home safe for root to use.
+
+    Idempotent. Runs for new accounts, on panel start and before mounting.
+    """
+    ids = owner_ids(username)
+    home = user_home(username)
+    if not home.is_dir():
+        return
+    root = os.geteuid() == 0
+    changed: list[Path] = []
+    with safefs.open_dir(home) as home_fd:
+        for sub in LOCKED_SUBDIRS:
+            _require_real_dir(home_fd, sub)
+            # Backups stay readable to the owner but not writable.
+            group = ids[1] if ids and sub == "backups" else 0
+            mode = 0o750 if sub == "backups" else 0o755
+            with safefs.open_dir(home / sub) as fd:
+                links = [
+                    name
+                    for name in os.listdir(fd)
+                    if stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+                ]
+                info = os.fstat(fd)
+                # An ACL shows its mask in the group bits, so only compare ownership.
+                wrong = bool(root and ids) and (info.st_uid, info.st_gid) != (0, group)
+                if links or wrong:
+                    safefs.set_append_only(fd, False)
+                    for name in links:
+                        _set_aside(fd, name)
+                    if wrong:
+                        os.fchown(fd, 0, group)
+                        os.fchmod(fd, mode)
+                        changed.append(home / sub)
+                safefs.set_append_only(fd, True)
+                # The user could have renamed it while it was unlocked.
+                seen = os.stat(sub, dir_fd=home_fd, follow_symlinks=False)
+                if (seen.st_dev, seen.st_ino) != (info.st_dev, info.st_ino):
+                    raise safefs.UnsafePath(f"{home / sub} changed while being secured")
+    for directory in changed:
+        if directory.name != "config":
+            grant_operator_access(directory, recursive=False)
+
+
+def unlock_home(username: str) -> None:
+    """Drop the locks, so the account's home can be removed."""
+    home = user_home(username)
+    if not home.is_dir():
+        return
+    names = [*LOCKED_SUBDIRS, *(p.name for p in home.iterdir() if "@" in p.name)]
+    for name in names:
+        try:
+            with safefs.open_dir(home / name) as fd:
+                safefs.set_append_only(fd, False)
+        except OSError:
+            pass
+
+
+def harden_all_homes() -> list[str]:
+    notes: list[str] = []
+    for account in list_hosting_users():
+        username = str(account.get("username") or "")
+        try:
+            harden_home(username)
+        except OSError as exc:
+            notes.append(f"{username}: {exc}")
+    return notes
+
+
+def ensure_domain_dir(username: str, domain: str) -> Path:
+    if not domain or "/" in domain or domain in {".", ".."}:
+        raise ValueError("Invalid domain")
+    path = user_home(username) / "domains" / domain
+    ids = owner_ids(username)
+    harden_home(username)
+    with safefs.open_dir(path, create=True):
         pass
+    if ids:
+        safefs.chown_tree(path, *ids)
     grant_operator_access(path)
     return path

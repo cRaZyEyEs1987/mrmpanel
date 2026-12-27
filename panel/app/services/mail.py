@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ import dns.exception
 import dns.resolver
 
 from ..config import get_settings, load_features
+from . import safefs
 
 
 def mail_config_dir() -> Path:
@@ -220,11 +223,25 @@ VMAIL_GID = 5000
 def mailbox_address(local_part: str, domain: str) -> str:
     local = local_part.strip().lower()
     mail_domain = domain.strip().rstrip(".").lower()
-    if not re.fullmatch(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+", local):
+    if not re.fullmatch(r"[a-z0-9!#$%&'*+=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+=?^_`{|}~-]+)*", local):
         raise ValueError("Invalid mailbox name")
-    if not mail_domain or "." not in mail_domain:
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", mail_domain):
         raise ValueError("Invalid mailbox domain")
     return f"{local}@{mail_domain}"
+
+
+def _require_address(email: str) -> str:
+    local, _, domain = (email or "").strip().lower().partition("@")
+    return mailbox_address(local, domain)
+
+
+def _require_owner(email: str, username: str) -> None:
+    """A hosting user may only touch mailboxes on a domain assigned to them."""
+    from .domains import get_domain
+
+    meta = get_domain(email.split("@", 1)[1])
+    if not meta or meta.get("username") != username:
+        raise ValueError("Mailbox is not owned by this account")
 
 
 def mailbox_maildir(username: str, email: str) -> Path:
@@ -251,37 +268,47 @@ def resolve_mailbox_owner(email: str, username: str | None = None) -> str | None
     return str(managed["username"]) if managed and managed.get("username") else None
 
 
-def _ensure_maildir_tree(path: Path) -> None:
+def _lock_mailbox_root(username: str, email: str) -> Path:
+    """Create /home/<user>/<email>/maildir so the user cannot swap it for a link
+    to someone else's mail. They can read it, not change it."""
+    home = get_settings().home_root / username
+    root = home / email
+    with safefs.open_dir(home) as home_fd:
+        try:
+            info = os.stat(email, dir_fd=home_fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                os.rename(email, f"{email}.unsafe", src_dir_fd=home_fd, dst_dir_fd=home_fd)
+        except FileNotFoundError:
+            pass
+    with safefs.open_dir(root, create=True) as fd:
+        for name in os.listdir(fd):
+            if stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                with safefs.unlocked(root):
+                    os.unlink(name, dir_fd=fd)
     for sub in ("cur", "new", "tmp"):
-        (path / sub).mkdir(parents=True, exist_ok=True)
+        with safefs.open_dir(root / "maildir" / sub, create=True):
+            pass
+    with safefs.open_dir(root) as fd:
+        safefs.set_append_only(fd, True)
+    return root
 
 
-def _chown_vmail(path: Path) -> None:
-    try:
-        subprocess.run(
-            ["chown", "-R", f"{VMAIL_UID}:{VMAIL_GID}", str(path)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"chown maildir failed: {e.stderr or e}") from e
-
-
-def _acl_grant_user(path: Path, username: str) -> None:
-    """Let the hosting user browse their maildir (DMS still owns files as vmail)."""
-    subprocess.run(
-        ["setfacl", "-R", "-m", f"u:{username}:rwx", str(path)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    subprocess.run(
-        ["setfacl", "-R", "-d", "-m", f"u:{username}:rwx", str(path)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+def _secure_mailbox(username: str, root: Path) -> None:
+    """vmail owns the mail; the hosting user gets read access through ACLs."""
+    with safefs.unlocked(root):
+        safefs.chown_tree(root, VMAIL_UID, VMAIL_GID)
+        for _rel, dirs, files, fd in safefs.walk(root):
+            for name in dirs + files:
+                if stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    os.unlink(name, dir_fd=fd)
+        # -P: never follow a link, -R: whole tree. X: traverse folders only.
+        for extra in ([], ["-d"]):
+            subprocess.run(
+                ["setfacl", "-R", "-P", *extra, "-m", f"u:{username}:rX", str(root)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
 
 
 def ensure_vmail_home_access(username: str) -> None:
@@ -315,15 +342,15 @@ def repair_mailbox_permissions() -> list[str]:
         home = get_settings().home_root / username
         if not home.is_dir():
             continue
-        for mailbox_root in home.iterdir():
-            if not mailbox_root.is_dir() or "@" not in mailbox_root.name:
+        for mailbox_root in list(home.iterdir()):
+            if "@" not in mailbox_root.name or not (mailbox_root / "maildir").exists():
                 continue
-            maildir = mailbox_root / "maildir"
-            if not maildir.is_dir():
+            try:
+                email = _require_address(mailbox_root.name)
+                _secure_mailbox(username, _lock_mailbox_root(username, email))
+                fixed.append(email)
+            except (OSError, ValueError):
                 continue
-            _chown_vmail(mailbox_root)
-            _acl_grant_user(mailbox_root, username)
-            fixed.append(mailbox_root.name)
     return fixed
 
 
@@ -332,9 +359,7 @@ def prepare_user_maildir(username: str, email: str) -> Path:
     Create /home/<user>/<email>/maildir and point DMS storage at it via symlink:
     /var/lib/mrmpanel/mail/data/<domain>/<local> -> that maildir
     """
-    email = email.strip().lower()
-    if "@" not in email:
-        raise ValueError("Invalid email address")
+    email = _require_address(email)
 
     home = get_settings().home_root / username
     if not home.is_dir():
@@ -342,10 +367,8 @@ def prepare_user_maildir(username: str, email: str) -> Path:
 
     ensure_vmail_home_access(username)
 
-    maildir = mailbox_maildir(username, email)
-    mailbox_root = maildir.parent  # /home/user/email@domain
-    mailbox_root.mkdir(parents=True, exist_ok=True)
-    _ensure_maildir_tree(maildir)
+    mailbox_root = _lock_mailbox_root(username, email)
+    maildir = mailbox_root / "maildir"
 
     dms_path = dms_mailbox_path(email)
     dms_path.parent.mkdir(parents=True, exist_ok=True)
@@ -356,22 +379,18 @@ def prepare_user_maildir(username: str, email: str) -> Path:
         # Move any existing DMS mail into the user maildir, then replace with symlink
         for sub in ("cur", "new", "tmp"):
             src = dms_path / sub
-            dst = maildir / sub
-            dst.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
-                for item in src.iterdir():
-                    target = dst / item.name
-                    if not target.exists():
-                        item.rename(target)
+                with safefs.open_dir(maildir / sub) as dst_fd:
+                    for item in src.iterdir():
+                        os.rename(item, item.name, dst_dir_fd=dst_fd)
         # Remove leftover empty tree
-        subprocess.run(["rm", "-rf", str(dms_path)], check=False)
+        shutil.rmtree(dms_path, ignore_errors=True)
     elif dms_path.exists():
         dms_path.unlink()
 
     dms_path.symlink_to(maildir)
 
-    _chown_vmail(mailbox_root)
-    _acl_grant_user(mailbox_root, username)
+    _secure_mailbox(username, mailbox_root)
 
     meta = get_settings().data_dir / "mail" / "mailbox-homes.json"
     data: dict[str, str] = {}
@@ -389,7 +408,9 @@ def prepare_user_maildir(username: str, email: str) -> Path:
 def add_mailbox(email: str, password: str, username: str | None = None) -> Path | None:
     if not load_features().get("mail"):
         raise RuntimeError("Mail not installed")
-    email = email.strip().lower()
+    email = _require_address(email)
+    if username:
+        _require_owner(email, username)
     owner = resolve_mailbox_owner(email, username)
     if owner:
         from . import plans as plans_svc
@@ -400,8 +421,10 @@ def add_mailbox(email: str, password: str, username: str | None = None) -> Path 
         maildir = prepare_user_maildir(owner, email)
 
     c = _mail_container()
+    # The password goes over stdin so it never shows in the process list.
     subprocess.run(
-        ["docker", "exec", c, "setup", "email", "add", email, password],
+        ["docker", "exec", "-i", c, "setup", "email", "add", email],
+        input=f"{password}\n{password}\n",  # it asks twice
         check=True,
         capture_output=True,
         text=True,
@@ -421,17 +444,9 @@ def delete_mailbox(email: str, *, username: str | None = None) -> None:
     if "@" not in email:
         raise ValueError("Invalid mailbox address")
 
+    if username:
+        _require_owner(email, username)
     owner = resolve_mailbox_owner(email, username)
-    if username and owner and owner != username:
-        raise ValueError("Mailbox is not owned by this account")
-    if username and not owner:
-        # Require ownership when called from a hosting-user route
-        domain = email.split("@", 1)[1]
-        from .domains import get_domain
-
-        meta = get_domain(domain)
-        if not meta or meta.get("username") != username:
-            raise ValueError("Mailbox is not owned by this account")
 
     c = _mail_container()
     proc = subprocess.run(
@@ -455,17 +470,12 @@ def delete_mailbox(email: str, *, username: str | None = None) -> None:
             meta.write_text(json.dumps(data, indent=2))
 
     # Best-effort clean of hosting-user maildir tree
-    if owner:
-        home_mail = mailbox_maildir(owner, email)
-        parent = home_mail.parent  # /home/<user>/<email>
+    if owner and "/" not in email:
+        root = mailbox_maildir(owner, email).parent  # /home/<user>/<email>
         try:
-            if home_mail.is_symlink() or home_mail.exists():
-                if home_mail.is_symlink():
-                    home_mail.unlink()
-                elif home_mail.is_dir():
-                    shutil.rmtree(home_mail, ignore_errors=True)
-            if parent.exists() and parent.is_dir() and not any(parent.iterdir()):
-                parent.rmdir()
+            with safefs.open_dir(root) as fd:
+                safefs.set_append_only(fd, False)
+            safefs.rmtree(root)
         except OSError:
             pass
 

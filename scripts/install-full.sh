@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.24"
+MRMPANEL_VERSION="0.4.25"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -20,6 +20,7 @@ RESUME_CONF="${DATA_ROOT}/install-resume.conf"
 RESUME_UNIT="mrmpanel-install-resume.service"
 MRMPANEL_MIRROR="${MRMPANEL_MIRROR:-https://mrmpanel.hostingandstuff.online}"
 RESUMING=0
+FRESH_INSTALL=0
 
 # Defaults
 FEATURE_WEB=1
@@ -743,6 +744,12 @@ write_features() {
     http_public="$(python3 -c "import json; d=json.load(open('${FEATURES_FILE}')); print('true' if d.get('panel_http_public', True) else 'false')" 2>/dev/null || echo true)"
   fi
   PANEL_HTTP_PUBLIC="$http_public"
+  local previous=""
+  if [[ -f "$FEATURES_FILE" ]]; then
+    previous="$(cat "$FEATURES_FILE")"
+  else
+    FRESH_INSTALL=1
+  fi
   cat > "$FEATURES_FILE" <<EOF
 {
   "version": "${MRMPANEL_VERSION}",
@@ -764,6 +771,20 @@ write_features() {
   "panel_http_public": ${http_public}
 }
 EOF
+  # Keep settings saved from the panel (smarthost, mail security, database
+  # access, alert address): an upgrade only replaces what the installer knows.
+  if [[ -n "$previous" ]]; then
+    PREVIOUS_FEATURES="$previous" python3 - "$FEATURES_FILE" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+new = json.load(open(path))
+old = json.loads(os.environ["PREVIOUS_FEATURES"])
+for key in ("installed_at", "acme_email", "operator_user"):
+    if old.get(key) and (key == "installed_at" or not new.get(key)):
+        new[key] = old[key]
+json.dump({**old, **new}, open(path, "w"), indent=2)
+PY
+  fi
   chmod 644 "$FEATURES_FILE"
   log "Wrote $FEATURES_FILE"
 }
@@ -1103,6 +1124,10 @@ install_systemd_unit() {
   install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-versions.timer" /etc/systemd/system/mrmpanel-versions.timer
   systemctl daemon-reload
   systemctl enable --now mrmpanel-versions.timer >/dev/null 2>&1 || warn "Could not enable the version check timer"
+  install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-alerts.service" /etc/systemd/system/mrmpanel-alerts.service
+  install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-alerts.timer" /etc/systemd/system/mrmpanel-alerts.timer
+  systemctl daemon-reload
+  systemctl enable --now mrmpanel-alerts.timer >/dev/null 2>&1 || warn "Could not enable the alert timer"
   systemctl enable mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   systemctl restart mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   # restart, not "enable --now": an upgrade must pick up the new panel code
@@ -1255,7 +1280,8 @@ bootstrap_mail_account() {
 
   log "Creating required mail account ${address}…"
   for i in $(seq 1 30); do
-    if docker exec mrmpanel-mail setup email add "$address" "$password" >/dev/null 2>&1; then
+    if printf '%s\n%s\n' "$password" "$password" \
+      | docker exec -i mrmpanel-mail setup email add "$address" >/dev/null 2>&1; then
       log "Postmaster mailbox ready (password: ${secret})"
       return 0
     fi
@@ -1404,6 +1430,8 @@ PY
   done
   if [[ ${#args[@]} -gt 0 ]]; then
     docker network create mrmpanel 2>/dev/null || true
+    # Pick up security rebuilds of the pinned tags.
+    docker compose "${args[@]}" pull || warn "Could not pull newer images; using local ones"
     docker compose "${args[@]}" up -d
     # Ensure Traefik can list containers on SELinux-enforcing hosts
     if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" == "Enforcing" ]]; then
@@ -1433,6 +1461,7 @@ PYEND
   fi
     fi
   fi
+  secure_accounts
   bootstrap_mail_account
   sync_mail_tls
   sync_webmail_routes
@@ -1446,6 +1475,45 @@ PYEND
       bootstrap_mail_security
     )
   fi
+}
+
+# Lock the folders root and Docker read from each hosting home, and make
+# existing maildirs safe.
+secure_accounts() {
+  (
+    cd "${INSTALL_ROOT}/panel"
+    export PYTHONPATH="${INSTALL_ROOT}/panel" MRMPANEL_DATA="${DATA_ROOT}"
+    export MRMPANEL_FEATURES="${FEATURES_FILE}" MRMPANEL_STACKS="${INSTALL_ROOT}/stacks"
+    "${INSTALL_ROOT}/panel/.venv/bin/python" - <<'PY'
+from app.config import ensure_data_dirs, load_features
+from app.services import mail, users
+
+ensure_data_dirs()
+for note in users.harden_all_homes():
+    print(f"[mrmpanel] could not secure {note}")
+if load_features().get("mail"):
+    print(f"[mrmpanel] secured {len(mail.repair_mailbox_permissions())} mailbox(es)")
+PY
+  ) || warn "Could not secure existing accounts — see the output above"
+}
+
+# A new server with a working certificate does not need the plain HTTP port.
+close_panel_http() {
+  [[ "$FRESH_INSTALL" == "1" && "$FEATURE_WEB" == "1" && "$SERVER_HOSTNAME" == *.* ]] || return 0
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if curl -fsS -m 5 -o /dev/null "https://${SERVER_HOSTNAME}/login" 2>/dev/null; then
+      (
+        cd "${INSTALL_ROOT}/panel"
+        PYTHONPATH="${INSTALL_ROOT}/panel" MRMPANEL_DATA="${DATA_ROOT}" MRMPANEL_FEATURES="${FEATURES_FILE}" \
+          "${INSTALL_ROOT}/panel/.venv/bin/python" -c \
+          'from app.services import panel_http; panel_http.set_panel_http_public(False)'
+      ) && log "HTTPS works: port 8080 is now closed. Use https://${SERVER_HOSTNAME}"
+      return 0
+    fi
+    sleep 5
+  done
+  warn "No trusted certificate yet: port 8080 stays open. Close it in Services once HTTPS works."
 }
 
 create_system_user() {
@@ -1546,6 +1614,7 @@ main() {
   open_firewall_ports
   enable_fail2ban
   start_stack
+  close_panel_http
   clear_resume
   print_summary
 }

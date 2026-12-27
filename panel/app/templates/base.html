@@ -91,6 +91,7 @@
         {% endif %}
         <a href="/u/plugins" class="{% if request.url.path.startswith('/u/plugins') %}active{% endif %}">Plugins</a>
         <a href="/u/account" class="{% if request.url.path.startswith('/u/account') %}active{% endif %}">Account</a>
+        <a href="/u/security" class="{% if request.url.path.startswith('/u/security') %}active{% endif %}">Two-factor login</a>
         <a href="/u/settings" class="{% if request.url.path.startswith('/u/settings') %}active{% endif %}">Settings</a>
       </nav>
       {% endif %}

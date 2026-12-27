@@ -117,6 +117,15 @@ def ensure_data_dirs() -> None:
             (s.data_dir / sub).mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
+    # Everything here is root's business: database passwords, deploy secrets,
+    # account data. Containers get their own mounts, so they are unaffected.
+    if os.geteuid() == 0:
+        try:
+            s.data_dir.chmod(0o700)
+            for path in (s.data_dir / "sites").glob("*.json"):
+                path.chmod(0o600)
+        except OSError:
+            pass
     # Compose requires smarthost.env to exist when mail profile is used
     try:
         env = s.data_dir / "mail" / "smarthost.env"

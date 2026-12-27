@@ -1,0 +1,13 @@
+[Unit]
+Description=mrmpanel alert checks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mrmpanel/panel
+EnvironmentFile=-/etc/mrmpanel/panel.env
+Environment=MRMPANEL_DATA=/var/lib/mrmpanel
+Environment=MRMPANEL_STACKS=/opt/mrmpanel/stacks
+ExecStart=/opt/mrmpanel/panel/.venv/bin/python -m app.services.alerts
+Environment=MRMPANEL_FEATURES=/var/lib/mrmpanel/features.json

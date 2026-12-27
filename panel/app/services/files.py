@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import os
-import pwd
-import shutil
 import stat
 from pathlib import Path
 from typing import Any
 
-from .users import grant_operator_access, user_home
+from . import safefs
+from .users import grant_operator_access, owner_ids, user_home
 
 TEXT_EXTENSIONS = {
     ".txt",
@@ -69,8 +68,9 @@ def site_scope_rel(site: dict[str, Any]) -> str:
         if not username or not domain:
             raise FileNotFoundError("Site files not found")
         path = user_home(username) / "domains" / domain
-        path.mkdir(parents=True, exist_ok=True)
-        grant_operator_access(path)
+        from .users import ensure_domain_dir
+
+        path = ensure_domain_dir(username, domain)
     home = _home(username)
     return str(path.resolve().relative_to(home))
 
@@ -149,9 +149,7 @@ def read_text_file(
     }:
         if path.suffix and path.stat().st_size > 64_000:
             raise ValueError("File type not editable in the panel")
-    data = path.read_bytes()
-    if len(data) > max_bytes:
-        raise ValueError(f"File larger than {max_bytes} bytes")
+    data = safefs.read_bytes(path, max_bytes)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -169,9 +167,9 @@ def write_text_file(
     path = resolve_user_path(username, rel, scope_rel=scope_rel)
     if path.exists() and path.is_dir():
         raise IsADirectoryError(rel)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    _chown_like_home(username, path)
+    with safefs.open_dir(path.parent, create=True, owner=owner_ids(username)):
+        pass
+    safefs.write_text(path, content, owner=owner_ids(username))
     grant_operator_access(path, recursive=False)
     return {
         "rel": relative_display(username, path, scope_rel=scope_rel),
@@ -187,8 +185,12 @@ def mkdir(username: str, rel: str, name: str, *, scope_rel: str = "") -> dict[st
     if not parent.is_dir():
         raise NotADirectoryError(rel or "/")
     target = resolve_user_path(username, str(Path(rel or "") / name), scope_rel=scope_rel)
-    target.mkdir(parents=False, exist_ok=False)
-    _chown_like_home(username, target)
+    with safefs.open_dir(parent) as fd:
+        os.mkdir(target.name, 0o755, dir_fd=fd)
+    with safefs.open_dir(target) as fd:
+        ids = owner_ids(username)
+        if ids and os.geteuid() == 0:
+            os.fchown(fd, *ids)
     grant_operator_access(target, recursive=False)
     return {"rel": relative_display(username, target, scope_rel=scope_rel)}
 
@@ -207,8 +209,7 @@ def upload_file(
     )
     if len(data) > 50 * 1024 * 1024:
         raise ValueError("Upload limited to 50 MB in the panel")
-    target.write_bytes(data)
-    _chown_like_home(username, target)
+    safefs.write_bytes(target, data, owner=owner_ids(username))
     grant_operator_access(target, recursive=False)
     return {
         "rel": relative_display(username, target, scope_rel=scope_rel),
@@ -224,15 +225,7 @@ def delete_path(username: str, rel: str, *, scope_rel: str = "") -> dict[str, An
     if path == root or path == _home(username):
         raise PermissionError("Cannot delete the site or home root")
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
+        safefs.rmtree(path)
     else:
-        path.unlink()
+        safefs.unlink(path)
     return {"deleted": rel}
-
-
-def _chown_like_home(username: str, path: Path) -> None:
-    try:
-        info = pwd.getpwnam(username)
-        os.chown(path, info.pw_uid, info.pw_gid)
-    except (KeyError, OSError, PermissionError):
-        pass

@@ -172,13 +172,11 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="btn-muted">Verify</button>
             </form>
-            {% if b.kind != 'account' %}
             <form method="post" action="{{ url_prefix }}/restore" style="display:inline" onsubmit="return confirm('Restore this backup over the live site files{% if b.has_database %} and database{% endif %}? This cannot be undone.');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="name" value="{{ b.name }}">
               <button type="submit">Restore</button>
             </form>
-            {% endif %}
             <form method="post" action="{{ url_prefix }}/delete" style="display:inline" onsubmit="return confirm('Delete this backup archive?');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="name" value="{{ b.name }}">

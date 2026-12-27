@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import sites
+from ..config import get_settings
+from . import safefs, sites
+from .users import owner_ids, user_home
 
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _REPO_RE = re.compile(r"^https?://[^\s/]+(/[^\s]*)?$|^git@[^\s:]+:[^\s]+$")
@@ -34,25 +39,97 @@ def generate_deploy_secret() -> str:
     return secrets.token_hex(24)
 
 
-def _run_git(args: list[str], cwd: str | None = None, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+def _run_git(
+    args: list[str], username: str, cwd: str | None = None, timeout: int = 300
+) -> subprocess.CompletedProcess[str]:
+    """Run git as the site owner: the repository URL and contents are theirs, so
+    git must not see root's SSH keys, config or files."""
+    identity: dict[str, Any] = {}
+    if os.geteuid() == 0:
+        ids = owner_ids(username)
+        if not ids:
+            raise RuntimeError("Unknown system user")
+        identity = {"user": ids[0], "group": ids[1], "extra_groups": []}
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(user_home(username)),
+        "GIT_TERMINAL_PROMPT": "0",
+    }
     return subprocess.run(
         ["git", *args],
         capture_output=True,
         text=True,
         timeout=timeout,
-        cwd=cwd,
+        cwd=cwd or "/",
+        env=env,
+        **identity,
     )
 
 
-def _copy_tree_contents(src: Path, dst: Path) -> None:
-    """Copy everything inside src into dst (overlay, untracked extras kept)."""
-    for item in src.iterdir():
-        target = dst / item.name
-        if item.is_dir() and not item.is_symlink():
-            target.mkdir(exist_ok=True)
-            shutil.copytree(item, target, symlinks=True, dirs_exist_ok=True)
-        else:
-            shutil.copy2(item, target, follow_symlinks=False)
+def _copy_tree_contents(
+    src: Path, dst: Path, owner: tuple[int, int] | None = None
+) -> list[str]:
+    """Overlay src onto dst without following links on either side.
+
+    Returns the relative paths of the files written (.git is left out: it does
+    not belong in a web root).
+    """
+    written: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        rel_dir = Path(dirpath).relative_to(src)
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        links = [d for d in dirnames if (Path(dirpath) / d).is_symlink()]
+        with safefs.open_dir(dst / rel_dir, create=True, owner=owner) as parent:
+            for name in [*dirnames, *filenames]:
+                if name in links or name in filenames:
+                    continue
+                # A link or file where the repository has a folder: replace it.
+                try:
+                    mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISDIR(mode):
+                    os.unlink(name, dir_fd=parent)
+            for name in [*filenames, *links]:
+                source = Path(dirpath) / name
+                try:
+                    old = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISDIR(old.st_mode):
+                        continue
+                    os.unlink(name, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+                info = source.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    os.symlink(os.readlink(source), name, dir_fd=parent)
+                elif stat.S_ISREG(info.st_mode):
+                    handle = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+                    with os.fdopen(handle, "rb") as fh:
+                        data = fh.read()
+                    mode = 0o755 if info.st_mode & 0o111 else 0o644
+                    safefs.write_bytes(dst / rel_dir / name, data, owner=owner, mode=mode)
+                else:
+                    continue
+                written.append((rel_dir / name).as_posix())
+    return written
+
+
+def _remove_deleted_files(site_id: str, files_path: Path, written: list[str]) -> None:
+    """Remove files the previous deploy wrote that are gone from the repository."""
+    manifest = get_settings().data_dir / "deploy_manifests" / f"{site_id}.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        previous = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        previous = []
+    for rel in set(previous) - set(written):
+        if ".." in Path(rel).parts or rel.startswith("/"):
+            continue
+        try:
+            safefs.unlink(files_path / rel, missing_ok=True)
+        except OSError:
+            pass
+    manifest.write_text(json.dumps(sorted(written)))
 
 
 def deploy_from_git_webhook(
@@ -85,37 +162,22 @@ def deploy_from_git_webhook(
     stage = Path(tempfile.mkdtemp(prefix="mrm-git-deploy-"))
     command_results: list[dict[str, Any]] = []
     try:
-        if (files_path / ".git").exists():
-            result = _run_git(["fetch", "origin", branch], cwd=str(files_path))
-            if result.returncode != 0:
-                raise RuntimeError(
-                    (result.stderr or result.stdout or "Fetch failed").strip()[-500:]
-                )
-            result = _run_git(["reset", "--hard", f"origin/{branch}"], cwd=str(files_path))
-            if result.returncode != 0:
-                raise RuntimeError(
-                    (result.stderr or result.stdout or "Reset failed").strip()[-500:]
-                )
-        else:
-            # Clone into an empty staging dir first: git clone refuses a
-            # non-empty target and files_path usually holds starter files.
-            clone_dir = stage / "clone"
-            result = _run_git(
-                ["clone", "--depth=1", "--branch", branch, "--", repo_url, str(clone_dir)]
-            )
-            if result.returncode != 0:
-                raise RuntimeError(
-                    (result.stderr or result.stdout or "Clone failed").strip()[-500:]
-                )
-            files_path.mkdir(parents=True, exist_ok=True)
-            _copy_tree_contents(clone_dir, files_path)
-
-        # Git writes as root — hand the tree back to the site owner.
-        subprocess.run(
-            ["chown", "-R", f"{username}:{username}", str(files_path)],
-            check=False,
-            capture_output=True,
+        ids = owner_ids(username)
+        if ids and os.geteuid() == 0:
+            os.chown(stage, *ids)
+        clone_dir = stage / "clone"
+        result = _run_git(
+            ["clone", "--depth=1", "--branch", branch, "--", repo_url, str(clone_dir)],
+            username,
         )
+        if result.returncode != 0:
+            raise RuntimeError(
+                (result.stderr or result.stdout or "Clone failed").strip()[-500:]
+            )
+        written = _copy_tree_contents(clone_dir, files_path, ids)
+        _remove_deleted_files(site_id, files_path, written)
+        if ids:
+            safefs.chown_tree(files_path, *ids)
 
         # Determine default commands based on stack
         if not commands:

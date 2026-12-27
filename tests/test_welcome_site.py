@@ -12,8 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "panel"))
 
 @pytest.mark.parametrize("existing,expected", [([], True), ([{"domain": "example.com"}], False)])
 def test_welcome_page_only_for_a_new_site(monkeypatch, tmp_path, existing, expected):
+    from app.config import get_settings
     from app.services import sites, users, welcome_site
 
+    monkeypatch.setattr(get_settings(), "home_root", tmp_path)
     (tmp_path / "index.html").write_text("mine")
     monkeypatch.setattr(users, "get_hosting_user", lambda u: {"username": u})
     monkeypatch.setattr(users, "ensure_domain_dir", lambda u, d: tmp_path)

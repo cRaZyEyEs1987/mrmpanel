@@ -5,7 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from .users import user_home
+from . import safefs
+from .users import owner_ids, user_home
 
 SAFE_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 
@@ -24,7 +25,8 @@ def _jail_path(username: str, rel: str) -> Path:
 
 def plugins_root(username: str) -> Path:
     root = user_home(username) / "plugins"
-    root.mkdir(parents=True, exist_ok=True)
+    with safefs.open_dir(root, create=True, owner=owner_ids(username)):
+        pass
     return root
 
 
@@ -41,16 +43,19 @@ def install_plugin_stub(username: str, name: str) -> Path:
     if not SAFE_NAME.match(name):
         raise ValueError("Invalid plugin name")
     dest = _jail_path(username, f"plugins/{name}")
-    dest.mkdir(parents=True, exist_ok=True)
+    ids = owner_ids(username)
+    with safefs.open_dir(dest, create=True, owner=ids):
+        pass
     readme = dest / "README.md"
-    if not readme.exists():
-        readme.write_text(
-            f"# Plugin {name}\n\nRuns only inside this user's home jail.\n"
+    if not os.path.lexists(readme):
+        safefs.write_text(
+            readme,
+            f"# Plugin {name}\n\nRuns only inside this user's home jail.\n",
+            owner=ids,
         )
     entry = dest / "run.sh"
-    if not entry.exists():
-        entry.write_text("#!/bin/sh\necho \"plugin ok\"\n")
-        entry.chmod(0o750)
+    if not os.path.lexists(entry):
+        safefs.write_text(entry, "#!/bin/sh\necho \"plugin ok\"\n", owner=ids, mode=0o750)
     return dest
 
 
@@ -89,8 +94,15 @@ def run_plugin(username: str, name: str) -> str:
             str(script),
         ]
     else:
-        cmd = ["su", "-", username, "-c", f"cd {script.parent} && /bin/sh ./run.sh"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        cmd = ["/bin/sh", "-c", "cd \"$1\" && /bin/sh ./run.sh", "sh", str(script.parent)]
+    # The script is the user's code: never run it with the panel's root identity.
+    identity: dict = {}
+    if os.geteuid() == 0:
+        ids = owner_ids(username)
+        if not ids:
+            raise RuntimeError("Unknown system user")
+        identity = {"user": ids[0], "group": ids[1], "extra_groups": []}
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, **identity)
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0:
         raise RuntimeError(out or f"exit {r.returncode}")

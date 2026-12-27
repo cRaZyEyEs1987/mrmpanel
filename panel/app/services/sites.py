@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -13,6 +13,7 @@ import docker
 from docker.types import Mount
 
 from ..config import get_settings, load_features
+from . import safefs
 from .stacks import (
     default_app_version,
     default_version,
@@ -23,7 +24,13 @@ from .stacks import (
     stack_versions,
     validate_app_version,
 )
-from .users import ensure_domain_dir, grant_operator_access, user_home
+from .users import (
+    ensure_domain_dir,
+    grant_operator_access,
+    harden_home,
+    owner_ids,
+    user_home,
+)
 
 
 def _client() -> docker.DockerClient:
@@ -32,21 +39,15 @@ def _client() -> docker.DockerClient:
 
 def _clear_dir_contents(path: Path) -> None:
     """Remove all files/dirs inside path (keep the directory itself)."""
-    if not path.is_dir():
-        return
-    for child in path.iterdir():
-        if child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child)
-        else:
-            child.unlink(missing_ok=True)
+    if path.is_dir():
+        safefs.clear_dir(path)
 
 
 def _read_wp_version(domain_dir: Path) -> str | None:
     vp = domain_dir / "wp-includes" / "version.php"
-    if not vp.is_file():
+    if not safefs.is_file(vp):
         return None
-    text = vp.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"\$wp_version\s*=\s*'([^']+)'", text)
+    m = re.search(r"\$wp_version\s*=\s*'([^']+)'", safefs.read_text(vp))
     return m.group(1) if m else None
 
 
@@ -87,7 +88,11 @@ def get_site(site_id: str) -> dict[str, Any] | None:
 
 
 def _save_site(meta: dict[str, Any]) -> None:
-    (_sites_dir() / f"{meta['id']}.json").write_text(json.dumps(meta, indent=2))
+    path = _sites_dir() / f"{meta['id']}.json"
+    # Holds database passwords and the deploy secret.
+    path.touch(mode=0o600, exist_ok=True)
+    path.chmod(0o600)
+    path.write_text(json.dumps(meta, indent=2))
 
 def update_site_meta(site_id: str, **fields: Any) -> dict[str, Any]:
     """Merge fields into a site's metadata and persist it."""
@@ -107,15 +112,25 @@ def _write_starters(
     substitutions: dict[str, str] | None = None,
 ) -> None:
     subs = substitutions or {}
+    ids = _ids_for_path(domain_dir)
     for item in stack.get("starter_files") or []:
-        rel = item["path"]
-        target = domain_dir / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
+        target = domain_dir / item["path"]
+        with safefs.open_dir(target.parent, create=True, owner=ids):
+            pass
+        if not os.path.lexists(target):
             content = str(item.get("content", ""))
             for key, value in subs.items():
                 content = content.replace("{" + key + "}", str(value))
-            target.write_text(content)
+            safefs.write_text(target, content, owner=ids)
+
+
+def _ids_for_path(path: Path) -> tuple[int, int] | None:
+    """uid/gid of the hosting user whose home contains path."""
+    try:
+        username = path.relative_to(get_settings().home_root).parts[0]
+    except (ValueError, IndexError):
+        return None
+    return owner_ids(username)
 
 
 def container_name_for(username: str, domain: str) -> str:
@@ -154,6 +169,11 @@ def _build_mounts(
     domain_dir: Path,
     stack: dict[str, Any],
 ) -> list[Mount]:
+    # Docker follows links in a mount source, so every source must be real and
+    # must stay real: harden_home() stops the user from swapping the folders.
+    harden_home(username)
+    with safefs.open_dir(domain_dir):
+        pass
     mounts = [
         Mount(
             target=stack.get("volume_mount", "/app"),
@@ -164,10 +184,11 @@ def _build_mounts(
     home = user_home(username)
     for cm in stack.get("config_mounts") or []:
         host_path = home / cm["host_rel"]
-        if host_path.exists() or not cm.get("optional", False):
-            host_path.parent.mkdir(parents=True, exist_ok=True)
-            if not host_path.exists():
-                host_path.write_text("")
+        if os.path.lexists(host_path) or not cm.get("optional", False):
+            if not os.path.lexists(host_path):
+                safefs.write_text(host_path, "", owner=owner_ids(username))
+            with safefs.open_file(host_path):
+                pass
             mounts.append(
                 Mount(target=cm["container"], source=str(host_path), type="bind")
             )
@@ -192,7 +213,7 @@ def _public_site_url(domain: str) -> str:
 def _wordpress_ensure_proxy_https(cfg: Path) -> None:
     """Teach WordPress that Traefik terminates TLS (X-Forwarded-Proto)."""
     marker = "/* mrmpanel: trust Traefik HTTPS */"
-    text = cfg.read_text(encoding="utf-8", errors="replace")
+    text = safefs.read_text(cfg)
     if marker in text:
         return
     snippet = (
@@ -207,7 +228,7 @@ def _wordpress_ensure_proxy_https(cfg: Path) -> None:
         text = text.replace(stop, snippet + "\n" + stop, 1)
     else:
         text = text.rstrip() + "\n\n" + snippet
-    cfg.write_text(text, encoding="utf-8")
+    safefs.write_text(cfg, text)
 
 
 def domain_points_here(domain: str) -> bool:
@@ -681,7 +702,7 @@ def _materialize_wp_config_db(cfg: Path, db_info: dict[str, str], db_host: str) 
     """
     import re
 
-    text = cfg.read_text(encoding="utf-8", errors="replace")
+    text = safefs.read_text(cfg)
     pairs = {
         "DB_NAME": db_info.get("db_name", ""),
         "DB_USER": db_info.get("db_user", ""),
@@ -713,7 +734,7 @@ def _materialize_wp_config_db(cfg: Path, db_info: dict[str, str], db_host: str) 
             _keep,
             text,
         )
-    cfg.write_text(text, encoding="utf-8")
+    safefs.write_text(cfg, text)
 
 
 def _env_escape(value: str) -> str:
@@ -765,7 +786,9 @@ def _write_laravel_env(
         "",
         "MAIL_MAILER=log",
     ]
-    (domain_dir / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    safefs.write_text(
+        domain_dir / ".env", "\n".join(lines) + "\n", owner=_ids_for_path(domain_dir)
+    )
 
 
 def _laravel_scaffold(
@@ -880,16 +903,9 @@ def _laravel_finalize(
     if link.returncode != 0:
         p("storage:link warning — continuing", 94)
 
-    try:
-        pw = __import__("pwd").getpwnam(username)
-        subprocess.run(
-            ["chown", "-R", f"{pw.pw_uid}:{pw.pw_gid}", str(domain_dir)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except KeyError:
-        pass
+    ids = owner_ids(username)
+    if ids:
+        safefs.chown_tree(domain_dir, *ids)
 
     p(f"Laravel installed for http://{domain}", 96)
 
@@ -991,7 +1007,7 @@ def _wordpress_write_salts(cfg: Path) -> None:
         esc = raw.replace("\\", "\\\\").replace("'", "\\'")
         lines.append(f"define('{key}', '{esc}');")
     block = "\n".join(lines) + "\n"
-    text = cfg.read_text(encoding="utf-8", errors="replace")
+    text = safefs.read_text(cfg)
     # Remove empty/placeholder salt defines if present
     for key in _WP_SALT_KEYS:
         text = re.sub(
@@ -1004,7 +1020,7 @@ def _wordpress_write_salts(cfg: Path) -> None:
         text = text.replace(marker, block + "\n" + marker, 1)
     else:
         text = text.rstrip() + "\n\n" + block
-    cfg.write_text(text, encoding="utf-8")
+    safefs.write_text(cfg, text)
 
 
 def _wordpress_auto_install(
@@ -1055,6 +1071,9 @@ def _wordpress_auto_install(
     url = _public_site_url(domain)
     p(f"Public site URL: {url}", 93)
     # Same env as the app container — without it getenv_docker defaults to mysql
+    # "-e NAME" without a value copies it from our environment, so the password
+    # never appears in the process list.
+    wp_secret_env = {**os.environ, "WORDPRESS_DB_PASSWORD": db_info["db_password"]}
     wp_env = [
         "-e",
         f"WORDPRESS_DB_HOST={db_host}",
@@ -1063,15 +1082,18 @@ def _wordpress_auto_install(
         "-e",
         f"WORDPRESS_DB_USER={db_info['db_user']}",
         "-e",
-        f"WORDPRESS_DB_PASSWORD={db_info['db_password']}",
+        "WORDPRESS_DB_PASSWORD",
     ]
     ca_args = _host_ca_docker_args()
 
-    def _wp(cli_image: str, *args: str) -> subprocess.CompletedProcess[str]:
+    def _wp(
+        cli_image: str, *args: str, stdin: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
         cmd = [
             "docker",
             "run",
             "--rm",
+            "-i",
             "--user",
             "0:0",
             "--security-opt",
@@ -1087,7 +1109,9 @@ def _wordpress_auto_install(
             "--allow-root",
             *args,
         ]
-        return subprocess.run(cmd, capture_output=True, text=True)
+        return subprocess.run(
+            cmd, capture_output=True, text=True, input=stdin, env=wp_secret_env
+        )
 
     # Docker image tags can lag or a stale bind-mount can leave old core — sync from wordpress.org
     want = _wordpress_latest_patch((wp_core_version or "").strip())
@@ -1126,8 +1150,7 @@ def _wordpress_auto_install(
     p(f"Writing wp-config.php with DB_HOST={db_host}", 94)
     try:
         if cfg.is_file():
-            cfg.chmod(0o664)
-            cfg.unlink()
+            safefs.unlink(cfg)
     except OSError:
         pass
 
@@ -1137,11 +1160,12 @@ def _wordpress_auto_install(
         "create",
         f"--dbname={db_info['db_name']}",
         f"--dbuser={db_info['db_user']}",
-        f"--dbpass={db_info['db_password']}",
         f"--dbhost={db_host}",
         "--skip-check",
         "--skip-salts",
         "--force",
+        "--prompt=dbpass",
+        stdin=db_info["db_password"] + "\n",
     )
     if not cfg.is_file():
         err = (create.stderr or create.stdout or "wp config create failed").strip()
@@ -1182,9 +1206,10 @@ def _wordpress_auto_install(
         f"--url={url}",
         f"--title={title}",
         f"--admin_user={admin_user}",
-        f"--admin_password={admin_password}",
         f"--admin_email={admin_email}",
         "--skip-email",
+        "--prompt=admin_password",
+        stdin=admin_password + "\n",
     )
     if result.returncode != 0:
         time.sleep(3)
@@ -1196,9 +1221,10 @@ def _wordpress_auto_install(
             f"--url={url}",
             f"--title={title}",
             f"--admin_user={admin_user}",
-            f"--admin_password={admin_password}",
             f"--admin_email={admin_email}",
             "--skip-email",
+            "--prompt=admin_password",
+            stdin=admin_password + "\n",
         )
         if result.returncode != 0:
             err = (result.stderr or result.stdout or "wp core install failed").strip()
@@ -1421,7 +1447,8 @@ def delete_site(site_id: str, *, delete_db: bool = False) -> dict[str, Any]:
 
     files_path = _site_files_path(site)
     if files_path is not None:
-        shutil.rmtree(files_path)
+        with safefs.unlocked(files_path.parent):
+            safefs.rmtree(files_path)
 
     db_deleted = False
     db_info = site.get("db") if isinstance(site.get("db"), dict) else None

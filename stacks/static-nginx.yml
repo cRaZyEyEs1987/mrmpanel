@@ -5,7 +5,7 @@ name: Static (nginx)
 description: Serve static HTML/CSS/JS files
 category: static
 requires: []
-image: nginx:1.27-alpine
+image: nginx:1.30-alpine
 container_port: 80
 workdir: /usr/share/nginx/html
 volume_mount: /usr/share/nginx/html

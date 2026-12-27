@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import ipaddress
+import logging
+import os
 import secrets
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -18,6 +28,7 @@ from .services import (
     adminer as adminer_svc,
 )
 from .services import (
+    alerts,
     antivirus,
     backups,
     certs,
@@ -31,6 +42,7 @@ from .services import (
     plans,
     plugins,
     runtime,
+    safefs,
     server_health,
     site_backups,
     site_logs,
@@ -49,6 +61,13 @@ from .services import (
 
 ensure_data_dirs()
 settings = get_settings()
+if os.geteuid() == 0:
+    for _note in users.harden_all_homes():
+        logging.getLogger("mrmpanel").warning("could not secure a home: %s", _note)
+    try:
+        adminer_svc.sync_routes()
+    except OSError as _exc:
+        logging.getLogger("mrmpanel").warning("could not write Adminer routes: %s", _exc)
 _features_boot = load_features()
 _https_only_sessions = not bool(_features_boot.get("panel_http_public", True))
 
@@ -67,6 +86,7 @@ BASE = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 templates.env.globals["site_version"] = sites.site_display_version
 templates.env.filters["stack_families"] = stacks.stack_families
+templates.env.filters["eol_versions"] = stacks.eol_versions
 templates.env.globals["format_limit"] = plans.format_limit
 app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
 
@@ -165,10 +185,51 @@ def selected_admin_user(request: Request) -> str:
 # ── Auth ──────────────────────────────────────────────────────────────
 
 
+def _client_ip(request: Request) -> str:
+    """The address to throttle. X-Forwarded-For is only believed when the
+    connection comes from our own proxy (loopback or a Docker network), and
+    then only its last entry, which the proxy wrote itself."""
+    peer = request.client.host if request.client else ""
+    try:
+        address = ipaddress.ip_address(peer)
+        proxied = address.is_loopback or address.is_private
+    except ValueError:
+        proxied = False
+    if proxied:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        last = forwarded.rsplit(",", 1)[-1].strip()
+        if last:
+            return last
+    return peer
+
+
 def _login_throttle_key(request: Request, username: str) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    ip = forwarded.split(",", 1)[0].strip() or (request.client.host if request.client else "")
-    return f"{username.strip().lower()}|{ip}"
+    return f"{username.strip().lower()}|{_client_ip(request)}"
+
+
+@app.get("/internal/dbadmin-auth")
+async def dbadmin_auth(request: Request):
+    """Traefik asks this before passing anything to Adminer."""
+    query = parse_qs(urlsplit(request.headers.get("x-forwarded-uri", "")).query)
+    token = (query.get("mrm_token") or [""])[0]
+    if token and adminer_svc.check_token(token, adminer_svc.LAUNCH_SECONDS):
+        response = PlainTextResponse("ok")
+        response.set_cookie(
+            adminer_svc.GATE_COOKIE,
+            adminer_svc.make_token(),
+            max_age=adminer_svc.SESSION_SECONDS,
+            path="/dbadmin",
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+    cookie = request.cookies.get(adminer_svc.GATE_COOKIE, "")
+    if cookie and adminer_svc.check_token(cookie, adminer_svc.SESSION_SECONDS):
+        return PlainTextResponse("ok")
+    return PlainTextResponse(
+        "Open the database from the mrmpanel Databases page.", status_code=401
+    )
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -188,7 +249,11 @@ async def login_submit(
     password: str = Form(...),
 ):
     key = _login_throttle_key(request, username)
-    wait = auth_mod.login_throttle.retry_after(key)
+    account = username.strip().lower()
+    wait = max(
+        auth_mod.login_throttle.retry_after(key),
+        auth_mod.account_throttle.retry_after(account),
+    )
     if wait > 0:
         return templates.TemplateResponse(request, 
             "login.html",
@@ -198,13 +263,20 @@ async def login_submit(
     user = authenticate(username.strip(), password)
     if not user:
         auth_mod.login_throttle.record_failure(key)
+        auth_mod.account_throttle.record_failure(account)
         return templates.TemplateResponse(request, 
             "login.html",
             ctx(request, error="Invalid username or password"),
             status_code=401,
         )
     auth_mod.login_throttle.record_success(key)
-    if is_admin(user) and auth_mod.admin_totp_enabled():
+    needs_code = (
+        auth_mod.admin_totp_enabled()
+        if is_admin(user)
+        else auth_mod.user_totp_enabled(user["username"])
+    )
+    if needs_code:
+        request.session.pop("user", None)
         request.session["pending_2fa"] = user
         return RedirectResponse("/login/totp", status_code=303)
     request.session.pop("pending_2fa", None)
@@ -242,7 +314,12 @@ async def login_totp_submit(request: Request, code: str = Form(...)):
             ),
             status_code=429,
         )
-    if not auth_mod.verify_admin_totp(code):
+    valid = (
+        auth_mod.verify_admin_totp(code)
+        if is_admin(pending)
+        else auth_mod.verify_user_totp(str(pending.get("username") or ""), code)
+    )
+    if not valid:
         auth_mod.login_throttle.record_failure(key)
         return templates.TemplateResponse(request, 
             "login_totp.html",
@@ -256,7 +333,7 @@ async def login_totp_submit(request: Request, code: str = Form(...)):
     auth_mod.login_throttle.record_success(key)
     request.session.pop("pending_2fa", None)
     request.session["user"] = pending
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/" if is_admin(pending) else "/u/", status_code=303)
 
 
 @app.post("/logout")
@@ -330,6 +407,7 @@ async def dashboard(request: Request):
         ctx(
             request,
             hostname_ssl=hostname_ssl,
+            alerts=alerts.current(),
             connection=connection,
             network_health=statuscache.get("network_health"),
             mail_service=mail_svc,
@@ -590,6 +668,16 @@ async def users_set_plan(request: Request, username: str, plan_id: str = Form(..
             ok=ok,
         ),
     )
+
+
+@app.post("/users/{username}/2fa-reset")
+async def users_2fa_reset(request: Request, username: str):
+    """For a user who lost their authenticator."""
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    auth_mod.clear_user_totp(username)
+    return RedirectResponse("/users", status_code=303)
 
 
 @app.get("/users/{username}/delete", response_class=HTMLResponse)
@@ -2296,6 +2384,7 @@ def _site_settings_ctx(
         mail_domain=mail_domain,
         php_ini=php_ini,
         stack_versions=stacks.stack_versions(stack),
+        eol_runtime=stacks.eol_versions(stack)["runtime"],
         current_version=sites.site_display_version(site),
         app_version=app_ver,
         app_version_label=stack.get("app_version_label") or "App version",
@@ -2303,6 +2392,51 @@ def _site_settings_ctx(
         error=error,
         ok=ok,
     )
+
+
+def _read_php_ini(username: str) -> str:
+    try:
+        return safefs.read_text(users.user_home(username) / "config" / "php.ini")
+    except OSError:
+        return ""
+
+
+def _security_page(request: Request, username: str, **extra: Any):
+    return templates.TemplateResponse(
+        request,
+        "user/security.html",
+        ctx(request, enabled=auth_mod.user_totp_enabled(username), **extra),
+    )
+
+
+@app.get("/u/security", response_class=HTMLResponse)
+async def user_security(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    return _security_page(request, gate["username"])
+
+
+@app.post("/u/security/{action}", response_class=HTMLResponse)
+async def user_security_action(
+    request: Request, action: str, code: str = Form(""), password: str = Form("")
+):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = gate["username"]
+    if action == "begin" and not auth_mod.user_totp_enabled(username):
+        return _security_page(request, username, pending=auth_mod.begin_user_totp(username))
+    if action == "confirm":
+        if auth_mod.confirm_user_totp(username, code):
+            return _security_page(request, username, ok="Two-factor login is on.")
+        return _security_page(request, username, error="That code did not match. Start again.")
+    if action == "disable":
+        if not auth_mod.authenticate_hosting_user(username, password):
+            return _security_page(request, username, error="Password incorrect")
+        auth_mod.clear_user_totp(username)
+        return _security_page(request, username, ok="Two-factor login is off.")
+    return _security_page(request, username)
 
 
 @app.get("/u/sites/{site_id}/settings", response_class=HTMLResponse)
@@ -2315,9 +2449,7 @@ async def user_site_settings(request: Request, site_id: str):
     if not site:
         return RedirectResponse("/u/sites", status_code=303)
     php_ini = ""
-    php_path = users.user_home(username) / "config" / "php.ini"
-    if php_path.exists():
-        php_ini = php_path.read_text()
+    php_ini = _read_php_ini(username)
     return templates.TemplateResponse(request, 
         "user/site_settings.html",
         _site_settings_ctx(request, site, php_ini),
@@ -2340,9 +2472,8 @@ async def user_site_settings_save(
     error = ok = None
     try:
         php_path = users.user_home(username) / "config" / "php.ini"
-        php_path.parent.mkdir(parents=True, exist_ok=True)
-        # Basic sanity: no path escapes in content matter; it's a config file
-        php_path.write_text(php_ini)
+        users.harden_home(username)
+        safefs.write_text(php_path, php_ini, owner=users.owner_ids(username))
         ok = "Settings saved"
     except Exception as e:
         error = str(e)
@@ -2382,9 +2513,7 @@ async def user_site_deploy_settings(
     except Exception as e:
         error = str(e)
     php_ini = ""
-    php_path = users.user_home(username) / "config" / "php.ini"
-    if php_path.exists():
-        php_ini = php_path.read_text()
+    php_ini = _read_php_ini(username)
     return templates.TemplateResponse(request, 
         "user/site_settings.html",
         _site_settings_ctx(request, site, php_ini, error=error, ok=ok),
@@ -2405,9 +2534,7 @@ async def user_site_version_change(
     if not site:
         return RedirectResponse("/u/sites", status_code=303)
     php_ini = ""
-    php_path = users.user_home(username) / "config" / "php.ini"
-    if php_path.exists():
-        php_ini = php_path.read_text()
+    php_ini = _read_php_ini(username)
     error = ok = None
     try:
         site = sites.change_site_version(site_id, version.strip())

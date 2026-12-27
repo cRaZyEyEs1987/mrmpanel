@@ -112,11 +112,14 @@ def test_link_target_safe_rejects_escapes_and_absolute(tmp_path):
     assert not _link_target_safe(dest, "c", "")
 
 
-def test_extract_files_recreates_safe_symlinks(tmp_path):
+def test_extract_files_recreates_safe_symlinks(tmp_path, monkeypatch):
     import io
     import tarfile
 
+    from app.config import get_settings
     from app.services.site_backups import _extract_files
+
+    monkeypatch.setattr(get_settings(), "home_root", tmp_path)
 
     archive = tmp_path / "test.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_settings
+from . import safefs
 
 _CLAMD_UNITS = ("clamav-daemon", "clamd@scan", "clamd")
 _FRESHCLAM_UNITS = ("clamav-freshclam", "freshclam")
@@ -631,7 +633,14 @@ def quarantine_file(file_path: str) -> dict[str, Any]:
         quarantine_name = f"{int(time.time())}_{src.name}"
         dst = qdir / quarantine_name
 
-        src.rename(dst)
+        try:
+            src.relative_to(get_settings().home_root)
+        except ValueError:
+            src.rename(dst)
+        else:
+            # Inside a hosting home: do not let a swapped-in link redirect the move.
+            with safefs.open_dir(src.parent) as parent:
+                os.rename(src.name, dst, src_dir_fd=parent)
         return {
             "status": "quarantined",
             "original_path": str(src),

@@ -114,6 +114,9 @@ log "Restoring ${DATA_ROOT}…"
 mkdir -p "$DATA_ROOT"
 # Replace contents; keep the directory inode/mount if any.
 find "$DATA_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# Drop the panel's append-only locks so files can be replaced; the panel sets
+# them again when it starts.
+chattr -R -a /home 2>/dev/null || true
 rsync -aHAX "$STAGE/data/" "$DATA_ROOT/"
 
 if [[ -d "$STAGE/etc" ]] && [[ -n "$(ls -A "$STAGE/etc" 2>/dev/null || true)" ]]; then

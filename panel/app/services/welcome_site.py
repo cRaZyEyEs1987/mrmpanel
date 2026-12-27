@@ -94,7 +94,13 @@ def _write_welcome_page(domain_dir: Path, domain: str) -> None:
     lead, _, rest = domain.partition(".")
     domain_html = f"{lead}<span class=\"tld\">.{rest}</span>" if rest else domain
     html = WELCOME_HTML.replace("{domain_html}", domain_html).replace("{domain}", domain)
-    (domain_dir / "index.html").write_text(html)
+    from . import safefs, users
+
+    try:
+        username = domain_dir.relative_to(users.user_home("")).parts[0]
+    except (ValueError, IndexError):
+        username = ""
+    safefs.write_text(domain_dir / "index.html", html, owner=users.owner_ids(username))
 
 
 def ensure_welcome_site(server_hostname: str, *, username: str = "admin") -> dict[str, Any] | None:

@@ -216,6 +216,75 @@ class LoginThrottle:
 login_throttle = LoginThrottle()
 
 
+class AccountThrottle(LoginThrottle):
+    """Limits guessing one account from many addresses."""
+
+    FREE_TRIES = 20
+
+
+account_throttle = AccountThrottle()
+
+
+# ── Two-factor login for hosting users ────────────────────────────────
+
+
+def user_totp_enabled(username: str) -> bool:
+    from .services.users import get_hosting_user
+
+    meta = get_hosting_user(username) or {}
+    return bool(meta.get("totp_enabled") and meta.get("totp_secret"))
+
+
+def begin_user_totp(username: str) -> dict[str, str]:
+    import pyotp
+
+    from .services.users import get_hosting_user, save_hosting_user
+
+    meta = get_hosting_user(username)
+    if not meta:
+        raise ValueError("User not found")
+    secret = pyotp.random_base32()
+    meta["totp_pending_secret"] = secret
+    save_hosting_user(meta)
+    uri = pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="mrmpanel")
+    return {"secret": secret, "uri": uri}
+
+
+def confirm_user_totp(username: str, code: str) -> bool:
+    import pyotp
+
+    from .services.users import get_hosting_user, save_hosting_user
+
+    meta = get_hosting_user(username) or {}
+    secret = str(meta.get("totp_pending_secret") or "")
+    if not secret or not pyotp.TOTP(secret).verify(code.strip(), valid_window=1):
+        return False
+    meta.pop("totp_pending_secret")
+    meta.update(totp_secret=secret, totp_enabled=True)
+    save_hosting_user(meta)
+    return True
+
+
+def clear_user_totp(username: str) -> None:
+    from .services.users import get_hosting_user, save_hosting_user
+
+    meta = get_hosting_user(username)
+    if not meta:
+        return
+    for key in ("totp_enabled", "totp_secret", "totp_pending_secret"):
+        meta.pop(key, None)
+    save_hosting_user(meta)
+
+
+def verify_user_totp(username: str, code: str) -> bool:
+    import pyotp
+
+    from .services.users import get_hosting_user
+
+    secret = str((get_hosting_user(username) or {}).get("totp_secret") or "")
+    return bool(secret) and pyotp.TOTP(secret).verify(str(code or "").strip(), valid_window=1)
+
+
 def is_admin(user: dict[str, Any] | None) -> bool:
     return bool(user and user.get("role") == "admin")
 

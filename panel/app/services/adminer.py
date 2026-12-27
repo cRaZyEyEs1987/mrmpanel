@@ -8,7 +8,28 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+
 from ..config import get_settings, load_features
+
+GATE_COOKIE = "mrm_dba"
+LAUNCH_SECONDS = 120
+SESSION_SECONDS = 3600
+
+
+def _signer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(get_settings().secret_key, salt="mrmpanel-dbadmin")
+
+
+def make_token() -> str:
+    return _signer().dumps("dbadmin")
+
+
+def check_token(token: str, max_age: int) -> bool:
+    try:
+        return _signer().loads(token, max_age=max_age) == "dbadmin"
+    except BadSignature:
+        return False
 
 
 def _dynamic_config_path() -> Path:
@@ -59,6 +80,11 @@ def sync_routes() -> dict[str, Any]:
         r'        regex: "^https://([^/]+)/dbadmin$"',
         r'        replacement: "https://${1}/dbadmin/"',
         "        permanent: true",
+        "    adminer-auth:",
+        "      forwardAuth:",
+        '        address: "http://host.docker.internal:8080/internal/dbadmin-auth"',
+        "        addAuthCookiesToResponse:",
+        f"          - {GATE_COOKIE}",
         "    adminer-strip-prefix:",
         "      stripPrefix:",
         "        prefixes:",
@@ -85,6 +111,7 @@ def sync_routes() -> dict[str, Any]:
                 "      priority: 1000",
                 "      middlewares:",
                 "        - adminer-add-slash",
+                "        - adminer-auth",
                 "        - adminer-strip-prefix",
                 "      service: mrmpanel-adminer",
                 "      tls:",
@@ -187,7 +214,7 @@ def adminer_open_context(creds: dict[str, Any], public_host: str) -> dict[str, A
     driver = "server" if engine == "mariadb" else "pgsql"
     host = str(creds.get("host") or ("mrmpanel-mariadb" if driver == "server" else "mrmpanel-postgres"))
     return {
-        "url": f"https://{public_host}/dbadmin/",
+        "url": f"https://{public_host}/dbadmin/?mrm_token={make_token()}",
         "driver": driver,
         "server": host,
         "username": creds.get("db_user") or "",

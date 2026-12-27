@@ -91,7 +91,7 @@
     <label>{% if has_app_versions %}PHP version{% else %}Version{% endif %}
       <select name="version" required>
         {% for v in stack_versions %}
-        <option value="{{ v }}" {% if current_version == v %}selected{% endif %}>{{ v }}</option>
+        <option value="{{ v }}" {% if current_version == v %}selected{% endif %}>{{ v }}{% if v in eol_runtime %} (end of life){% endif %}</option>
         {% endfor %}
       </select>
     </label>

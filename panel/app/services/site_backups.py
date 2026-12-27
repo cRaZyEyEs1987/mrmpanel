@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -15,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_settings
-from . import sites
-from .users import grant_operator_access, user_home
+from . import safefs, sites
+from .users import grant_operator_access, harden_home, owner_ids, user_home
 
 FORMAT_VERSION = 1
 DEFAULT_KEEP_PER_SITE = 5
@@ -42,14 +43,76 @@ EXCLUDE_DIR_NAMES = frozenset(
 
 
 def backups_dir(username: str) -> Path:
-    path = user_home(username) / "backups"
-    path.mkdir(parents=True, exist_ok=True)
-    try:
-        shutil.chown(path, user=username, group=username)
-    except (LookupError, OSError, PermissionError):
-        pass
-    grant_operator_access(path, recursive=False)
+    """The account's backup folder: readable by the user, writable only by root."""
+    home = user_home(username)
+    path = home / "backups"
+    if home.is_dir():
+        harden_home(username)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _remove_archive(path: Path) -> None:
+    with safefs.unlocked(path.parent):
+        safefs.unlink(path)
+        safefs.unlink(verify_sidecar_path(path), missing_ok=True)
+
+
+def _publish_archive(username: str, dest: Path) -> None:
+    """Hand a new archive to its account: readable, not editable."""
+    ids = owner_ids(username)
+    if os.geteuid() == 0 and ids:
+        with safefs.open_file(dest) as fd:
+            os.fchown(fd, 0, ids[1])
+            os.fchmod(fd, 0o640)
+    else:
+        dest.chmod(0o600)
+
+
+def _site_entries(files_path: Path, tar: tarfile.TarFile, prefix: str) -> int:
+    """Add a site tree to the archive without ever following a link."""
+    count = 0
+    for rel_root, dirs, files, fd in safefs.walk(files_path):
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIR_NAMES]
+        for name in [*dirs, *files]:
+            rel = f"{rel_root}/{name}" if rel_root else name
+            if _should_exclude(Path(rel)):
+                continue
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            info = tarfile.TarInfo(name=f"{prefix}/{rel}")
+            info.mtime = int(st.st_mtime)
+            info.mode = stat.S_IMODE(st.st_mode)
+            if stat.S_ISDIR(st.st_mode):
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif stat.S_ISLNK(st.st_mode):
+                info.type = tarfile.SYMTYPE
+                info.linkname = os.readlink(name, dir_fd=fd)
+                tar.addfile(info)
+                count += 1
+            elif stat.S_ISREG(st.st_mode):
+                handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(handle, "rb") as fh:
+                    info.size = os.fstat(fh.fileno()).st_size
+                    tar.addfile(info, fileobj=fh)
+                count += 1
+    return count
+
+
+def _count_entries(files_path: Path) -> int:
+    total = 0
+    for rel_root, dirs, files, fd in safefs.walk(files_path):
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIR_NAMES]
+        for name in [*dirs, *files]:
+            if _should_exclude(Path(rel_root) / name):
+                continue
+            mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            total += stat.S_ISREG(mode) or stat.S_ISLNK(mode)
+    return total
 
 
 def _safe_slug(value: str) -> str:
@@ -166,10 +229,11 @@ def _dump_database(db_info: dict[str, Any], dest: Path) -> str:
                 [
                     "docker",
                     "exec",
+                    "-e",
+                    "MYSQL_PWD",
                     cname,
                     "mariadb-dump",
                     "-uroot",
-                    f"-p{root_pw}",
                     "--single-transaction",
                     "--routines",
                     "--databases",
@@ -177,6 +241,7 @@ def _dump_database(db_info: dict[str, Any], dest: Path) -> str:
                 ],
                 stdout=out,
                 stderr=subprocess.PIPE,
+                env={**os.environ, "MYSQL_PWD": root_pw},
             )
         if r.returncode != 0:
             raise RuntimeError(
@@ -212,60 +277,46 @@ def _dump_database(db_info: dict[str, Any], dest: Path) -> str:
     raise ValueError(f"Unsupported database engine: {engine}")
 
 
+_DEFINER_RE = re.compile(rb"DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`")
+
+
+def _strip_definers(sql: bytes) -> bytes:
+    """Dumps made as root name root as the definer, which a site login cannot set."""
+    return b"".join(
+        line if line.startswith(b"INSERT ") else _DEFINER_RE.sub(b"", line)
+        for line in sql.splitlines(keepends=True)
+    )
+
+
 def _import_database(db_info: dict[str, Any], dump_path: Path) -> None:
+    """Load a dump using the site's own database login, so the SQL can only
+    reach what that site can already reach."""
     engine = str(db_info.get("engine") or "").strip().lower()
     db_name = str(db_info.get("db_name") or "").strip()
-    if not db_name or not all(ch.isalnum() or ch == "_" for ch in db_name):
-        raise ValueError("Unsafe database name")
+    db_user = str(db_info.get("db_user") or "").strip()
+    password = str(db_info.get("db_password") or "")
+    for ident in (db_name, db_user):
+        if not ident or not all(ch.isalnum() or ch == "_" for ch in ident):
+            raise ValueError("Unsafe database name")
     sql = dump_path.read_bytes()
+    env = {**os.environ}
     if engine == "mariadb":
-        root_pw = (
-            get_settings().data_dir / "secrets" / "mariadb_root_password"
-        ).read_text().strip()
-        cname = _mariadb_container()
-        r = subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                cname,
-                "mariadb",
-                "-uroot",
-                f"-p{root_pw}",
-            ],
-            input=sql,
-            capture_output=True,
+        env["MYSQL_PWD"] = password
+        # --sandbox disables client commands such as "system".
+        cmd = ["docker", "exec", "-i", "-e", "MYSQL_PWD", _mariadb_container(),
+               "mariadb", "--sandbox", f"-u{db_user}", db_name]
+        sql = _strip_definers(sql)
+    elif engine == "postgres":
+        env["PGPASSWORD"] = password
+        cmd = ["docker", "exec", "-i", "-e", "PGPASSWORD", _postgres_container(),
+               "psql", "-U", db_user, "-d", db_name, "-v", "ON_ERROR_STOP=1"]
+    else:
+        raise ValueError(f"Unsupported database engine: {engine}")
+    r = subprocess.run(cmd, input=sql, capture_output=True, env=env)
+    if r.returncode != 0:
+        raise RuntimeError(
+            (r.stderr or b"database restore failed").decode("utf-8", "replace")[-500:]
         )
-        if r.returncode != 0:
-            raise RuntimeError(
-                (r.stderr or b"mariadb restore failed").decode("utf-8", "replace")[-500:]
-            )
-        return
-    if engine == "postgres":
-        cname = _postgres_container()
-        r = subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                cname,
-                "psql",
-                "-U",
-                "mrmpanel",
-                "-d",
-                db_name,
-                "-v",
-                "ON_ERROR_STOP=1",
-            ],
-            input=sql,
-            capture_output=True,
-        )
-        if r.returncode != 0:
-            raise RuntimeError(
-                (r.stderr or b"postgres restore failed").decode("utf-8", "replace")[-500:]
-            )
-        return
-    raise ValueError(f"Unsupported database engine: {engine}")
 
 
 def _verify_path(username: str) -> str:
@@ -300,8 +351,10 @@ def verify_backup_file(archive: Path) -> dict[str, Any]:
         files = 0
         manifest: dict[str, Any] | None = None
         has_db_dump = False
+        names: set[str] = set()
         with tarfile.open(archive, "r:gz") as tar:
             for member in tar:  # iterating reads every entry header
+                names.add(member.name)
                 if member.isfile():
                     files += 1
                     if member.name.endswith("database.sql") or member.name.endswith("/database.sql"):
@@ -327,13 +380,17 @@ def verify_backup_file(archive: Path) -> dict[str, Any]:
             elif manifest.get("has_database") and not has_db_dump:
                 result["error"] = "database backup declared but no database.sql inside"
             elif manifest.get("kind") == "account":
-                sites_missing = [
-                    str(sd.get("site_id"))
-                    for sd in (manifest.get("sites") or [])
-                    if isinstance(sd, dict) and sd.get("has_database") and has_db_dump is False
-                ]
-                if sites_missing:
-                    result["error"] = "database dump missing for account sites"
+                failed = []
+                for sd in manifest.get("sites") or []:
+                    if not isinstance(sd, dict):
+                        continue
+                    slug = _safe_slug(str(sd.get("domain") or sd.get("site_id") or "site"))
+                    if sd.get("db_error"):
+                        failed.append(f"{sd.get('domain')}: database dump failed")
+                    elif sd.get("has_database") and f"sites/{slug}/database.sql" not in names:
+                        failed.append(f"{sd.get('domain')}: database dump missing")
+                if failed:
+                    result["error"] = "; ".join(failed)
                 else:
                     result["ok"] = True
             else:
@@ -381,8 +438,7 @@ def sweep_expired_backups(max_age_days: int = BACKUP_MAX_AGE_DAYS) -> list[str]:
                 notes.append(f"{username}: kept {row['name']} (only backup left for its group)")
                 continue
             try:
-                path.unlink()
-                verify_sidecar_path(path).unlink(missing_ok=True)
+                _remove_archive(path)
                 notes.append(f"{username}: expired {row['name']} removed")
             except OSError as exc:
                 notes.append(f"{username}: could not remove {row['name']}: {exc}")
@@ -397,7 +453,7 @@ def prune_site_backups(
     removed: list[str] = []
     for item in items[keep:]:
         try:
-            Path(item["path"]).unlink()
+            _remove_archive(Path(item["path"]))
             removed.append(item["name"])
         except OSError:
             pass
@@ -441,52 +497,21 @@ def create_backup(username: str, site_id: str) -> dict[str, Any]:
             dump_name = _dump_database(db_info or {}, dump_path)
             manifest["database_file"] = dump_name
 
-        # Build file list first so the manifest can record counts.
-        file_entries: list[Path] = []
-        for dirpath, dirnames, filenames in os.walk(files_path, followlinks=False):
-            root = Path(dirpath)
-            # Prune excluded directories in-place so we never descend into them.
-            dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIR_NAMES]
-            rel_root = root.relative_to(files_path) if root != files_path else Path(".")
-            if rel_root != Path(".") and _should_exclude(rel_root):
-                dirnames[:] = []
-                continue
-            if rel_root != Path("."):
-                file_entries.append(root)
-            for fname in filenames:
-                path = root / fname
-                rel = path.relative_to(files_path)
-                if _should_exclude(rel):
-                    continue
-                if path.is_file() or path.is_symlink():
-                    file_entries.append(path)
-        file_count = sum(1 for p in file_entries if p.is_file() or p.is_symlink())
+        # Count first so the manifest can record it.
+        file_count = _count_entries(files_path)
         manifest["file_count"] = file_count
 
-        with tarfile.open(dest, "w:gz") as tar:
+        with tarfile.open(dest, "x:gz") as tar:
             man_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
             info = tarfile.TarInfo(name="manifest.json")
             info.size = len(man_bytes)
             info.mtime = int(time.time())
             tar.addfile(info, fileobj=io.BytesIO(man_bytes))
-            for path in file_entries:
-                rel = path.relative_to(files_path)
-                arc = f"files/{rel.as_posix()}"
-                if path.is_dir():
-                    di = tarfile.TarInfo(name=arc)
-                    di.type = tarfile.DIRTYPE
-                    di.mode = 0o755
-                    tar.addfile(di)
-                else:
-                    tar.add(path, arcname=arc, recursive=False)
+            _site_entries(files_path, tar, "files")
             if has_db and dump_name:
                 tar.add(stage / "database.sql", arcname=dump_name)
 
-        try:
-            shutil.chown(dest, user=username, group=username)
-        except (LookupError, OSError, PermissionError):
-            pass
-        dest.chmod(0o600)
+        _publish_archive(username, dest)
         grant_operator_access(dest, recursive=False)
         pruned = prune_site_backups(username, site_id)
         verify = verify_backup_file(dest)
@@ -506,7 +531,7 @@ def create_backup(username: str, site_id: str) -> dict[str, Any]:
         }
     except Exception:
         if dest.exists():
-            dest.unlink(missing_ok=True)
+            _remove_archive(dest)
         raise
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -523,8 +548,7 @@ def delete_backup(username: str, name: str) -> None:
     path = _archive_path(username, name)
     if not path.is_file():
         raise FileNotFoundError("Backup not found")
-    path.unlink()
-    verify_sidecar_path(path).unlink(missing_ok=True)
+    _remove_archive(path)
 
 
 def _stop_site_container(site: dict[str, Any]) -> None:
@@ -553,14 +577,6 @@ def _start_site_container(site: dict[str, Any]) -> None:
         raise RuntimeError((r.stderr or r.stdout or "docker start failed").strip()[-500:])
 
 
-def _clear_directory(path: Path) -> None:
-    for child in path.iterdir():
-        if child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child)
-        else:
-            child.unlink(missing_ok=True)
-
-
 def _link_target_safe(dest: Path, rel: str, linkname: str) -> bool:
     """True if recreating this symlink cannot escape dest.
 
@@ -577,115 +593,167 @@ def _link_target_safe(dest: Path, rel: str, linkname: str) -> bool:
     return final == root or final.startswith(root + os.sep)
 
 
-def _extract_files(tar: tarfile.TarFile, dest: Path) -> tuple[int, int]:
-    """Extract files/ members into dest. Returns (files_written, links_skipped)."""
+def _extract_files(
+    tar: tarfile.TarFile,
+    dest: Path,
+    prefix: str = "files/",
+    owner: tuple[int, int] | None = None,
+) -> tuple[int, int]:
+    """Extract members under prefix into dest. Returns (files_written, links_skipped)."""
     count = 0
     links_skipped = 0
     for member in tar.getmembers():
         name = member.name.lstrip("./")
-        if name == "files" or not name.startswith("files/"):
+        if not name.startswith(prefix):
             continue
-        rel = name[len("files/") :]
-        if not rel or ".." in Path(rel).parts:
+        rel = name[len(prefix) :].rstrip("/")
+        parts = Path(rel).parts
+        if not rel or rel.startswith("/") or ".." in parts:
             continue
-        target = (dest / rel).resolve()
-        target.relative_to(dest.resolve())
-        if member.isdir():
-            target.mkdir(parents=True, exist_ok=True)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if member.issym():
-            # Recreate symlinks as symlinks — but only if the target is
-            # relative and stays inside the restore tree.
-            if _link_target_safe(dest.resolve(), rel, member.linkname or ""):
-                target.unlink(missing_ok=True)
-                os.symlink(member.linkname, target)
-                count += 1
-            else:
-                links_skipped += 1
-            continue
-        if not member.isfile():
-            # Devices, fifos and hard links are never recreated.
-            continue
-        source = tar.extractfile(member)
-        if source is None:
-            continue
-        with target.open("wb") as out:
-            shutil.copyfileobj(source, out)
-        count += 1
+        target = dest.joinpath(*parts)
+        try:
+            if member.isdir():
+                with safefs.open_dir(target, create=True, owner=owner):
+                    pass
+                continue
+            with safefs.open_dir(target.parent, create=True, owner=owner) as parent:
+                if member.issym():
+                    # Recreate symlinks only when relative and inside the tree.
+                    if _link_target_safe(dest, rel, member.linkname or ""):
+                        try:
+                            os.unlink(target.name, dir_fd=parent)
+                        except FileNotFoundError:
+                            pass
+                        os.symlink(member.linkname, target.name, dir_fd=parent)
+                        count += 1
+                    else:
+                        links_skipped += 1
+                    continue
+            if not member.isfile():
+                # Devices, fifos and hard links are never recreated.
+                continue
+            source = tar.extractfile(member)
+            if source is None:
+                continue
+            safefs.write_bytes(target, source.read(), owner=owner, mode=member.mode & 0o777 or 0o644)
+            count += 1
+        except safefs.UnsafePath:
+            links_skipped += 1
     return count, links_skipped
+
+
+def _restore_one(
+    tar: tarfile.TarFile,
+    stage: Path,
+    username: str,
+    site: dict[str, Any],
+    prefix: str,
+    dump_member: str | None,
+) -> tuple[int, int]:
+    """Restore one site. The database goes first: if it fails, files are untouched."""
+    files_path = sites.site_files_directory(site)
+    if files_path is None:
+        raise ValueError("Site files directory not found")
+    dump_path = None
+    if dump_member:
+        raw = tar.extractfile(tar.getmember(dump_member))
+        if raw is None:
+            raise RuntimeError("Database dump missing from archive")
+        dump_path = stage / "database.sql"
+        dump_path.write_bytes(raw.read())
+
+    _stop_site_container(site)
+    try:
+        if dump_path:
+            _import_database(site.get("db") or {}, dump_path)
+        safefs.clear_dir(files_path)
+        ids = owner_ids(username)
+        result = _extract_files(tar, files_path, prefix, ids)
+        if ids:
+            safefs.chown_tree(files_path, *ids)
+        grant_operator_access(files_path, recursive=True)
+    finally:
+        _start_site_container(site)
+    return result
+
+
+def _check_database_match(site: dict[str, Any], engine: str) -> None:
+    db_info = site.get("db") if isinstance(site.get("db"), dict) else None
+    if not db_info or not db_info.get("db_name"):
+        raise ValueError("Backup includes a database but this site has no linked database")
+    if engine != str(db_info.get("engine") or ""):
+        raise ValueError("Database engine mismatch between backup and live site")
 
 
 def restore_backup(username: str, name: str) -> dict[str, Any]:
     path = get_backup_file(username, name)
+    # Only archives the panel wrote: a user must not be able to edit them.
+    if path.lstat().st_uid != os.geteuid():
+        raise ValueError(
+            "This backup is editable by the account, so it cannot be restored from the panel. "
+            "Create a new backup."
+        )
     meta = _read_manifest(path)
-    if meta.get("kind") != "site" or int(meta.get("format") or 0) != FORMAT_VERSION:
+    kind = meta.get("kind")
+    if kind not in {"site", "account"} or int(meta.get("format") or 0) != FORMAT_VERSION:
         raise ValueError("Unsupported backup format")
     if meta.get("username") and meta.get("username") != username:
         raise ValueError("Backup does not belong to this account")
-    site_id = str(meta.get("site_id") or "")
-    site = sites.site_owned_by(site_id, username)
-    if not site:
-        raise ValueError(
-            "Site from this backup is no longer deployed. Redeploy the site first, then restore."
-        )
-    files_path = sites.site_files_directory(site)
-    if files_path is None:
-        raise ValueError("Site files directory not found")
 
-    db_info = site.get("db") if isinstance(site.get("db"), dict) else None
-    wants_db = bool(meta.get("has_database"))
-    if wants_db:
-        if not db_info or not db_info.get("db_name"):
+    # Read the whole archive before anything live is touched.
+    check = verify_backup_file(path)
+    if not check.get("ok"):
+        raise ValueError(f"Backup failed verification, nothing was changed: {check.get('error')}")
+
+    plan: list[tuple[dict[str, Any], str, str | None]] = []
+    skipped: list[str] = []
+    if kind == "site":
+        site = sites.site_owned_by(str(meta.get("site_id") or ""), username)
+        if not site:
             raise ValueError(
-                "Backup includes a database but this site has no linked database"
+                "Site from this backup is no longer deployed. Redeploy the site first, then restore."
             )
-        if str(meta.get("db_engine") or "") != str(db_info.get("engine") or ""):
-            raise ValueError("Database engine mismatch between backup and live site")
+        dump = None
+        if meta.get("has_database"):
+            _check_database_match(site, str(meta.get("db_engine") or ""))
+            dump = str(meta.get("database_file") or "database.sql")
+        plan.append((site, "files/", dump))
+    else:
+        for entry in meta.get("sites") or []:
+            site = sites.site_owned_by(str(entry.get("site_id") or ""), username)
+            if not site:
+                skipped.append(str(entry.get("domain") or entry.get("site_id")))
+                continue
+            slug = _safe_slug(str(entry.get("domain") or entry.get("site_id") or "site"))
+            dump = None
+            if entry.get("has_database"):
+                _check_database_match(site, str(entry.get("db_engine") or ""))
+                dump = f"sites/{slug}/database.sql"
+            plan.append((site, f"sites/{slug}/files/", dump))
+        if not plan:
+            raise ValueError("None of the sites in this backup are deployed any more")
 
     stage = Path(tempfile.mkdtemp(prefix="mrm-sitebk-restore-"))
-    stopped = False
     try:
-        _stop_site_container(site)
-        stopped = True
+        files = links = 0
         with tarfile.open(path, "r:gz") as tar:
-            _clear_directory(files_path)
-            file_count, links_skipped = _extract_files(tar, files_path)
-            if wants_db:
-                dump_member = str(meta.get("database_file") or "database.sql")
-                member = tar.getmember(dump_member)
-                raw = tar.extractfile(member)
-                if raw is None:
-                    raise RuntimeError("Database dump missing from archive")
-                dump_path = stage / "database.sql"
-                dump_path.write_bytes(raw.read())
-                _import_database(db_info or {}, dump_path)
-
-        # Fix ownership after restore
-        subprocess.run(
-            ["chown", "-R", f"{username}:{username}", str(files_path)],
-            check=False,
-            capture_output=True,
-        )
-        grant_operator_access(files_path, recursive=True)
-        _start_site_container(site)
-        stopped = False
+            for site, prefix, dump in plan:
+                done, bad = _restore_one(tar, stage, username, site, prefix, dump)
+                files += done
+                links += bad
         return {
             "ok": True,
             "name": name,
-            "site_id": site_id,
-            "domain": site.get("domain"),
-            "files_restored": file_count,
-            "database_restored": wants_db,
-            "unsafe_links_skipped": links_skipped,
+            "site_id": plan[0][0].get("id"),
+            "domain": ", ".join(str(s.get("domain")) for s, _p, _d in plan),
+            "files_restored": files,
+            "database_restored": any(d for _s, _p, d in plan),
+            "unsafe_links_skipped": links,
+            "sites_skipped": skipped,
         }
     finally:
-        if stopped:
-            try:
-                _start_site_container(site)
-            except Exception:
-                pass
         shutil.rmtree(stage, ignore_errors=True)
+
 
 def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
     """Archive every site (files + database) owned by the account, plus the
@@ -717,7 +785,7 @@ def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
             ],
         }
 
-        with tarfile.open(dest, "w:gz") as tar:
+        with tarfile.open(dest, "x:gz") as tar:
             for site in user_sites:
                 domain = str(site.get("domain") or site.get("id") or "site")
                 slug = _safe_slug(domain)
@@ -733,34 +801,7 @@ def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
                 file_count = 0
 
                 if files_path is not None:
-                    entries: list[Path] = []
-                    for dirpath, dirnames, filenames in os.walk(files_path, followlinks=False):
-                        root = Path(dirpath)
-                        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIR_NAMES]
-                        rel_root = root.relative_to(files_path) if root != files_path else Path(".")
-                        if rel_root != Path(".") and _should_exclude(rel_root):
-                            dirnames[:] = []
-                            continue
-                        if rel_root != Path("."):
-                            entries.append(root)
-                        for fname in filenames:
-                            path = root / fname
-                            rel = path.relative_to(files_path)
-                            if _should_exclude(rel):
-                                continue
-                            if path.is_file() or path.is_symlink():
-                                entries.append(path)
-                    for path in entries:
-                        rel = path.relative_to(files_path)
-                        arc = f"sites/{slug}/files/{rel.as_posix()}"
-                        if path.is_dir():
-                            di = tarfile.TarInfo(name=arc)
-                            di.type = tarfile.DIRTYPE
-                            di.mode = 0o755
-                            tar.addfile(di)
-                        else:
-                            tar.add(path, arcname=arc, recursive=False)
-                            file_count += 1
+                    file_count = _site_entries(files_path, tar, f"sites/{slug}/files")
 
                 if has_db:
                     dump_path = stage / f"db-{slug}.sql"
@@ -793,12 +834,7 @@ def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
             info.mtime = int(time.time())
             tar.addfile(info, fileobj=io.BytesIO(man_bytes))
 
-        try:
-            shutil.chown(dest, user=username, group=username)
-        except (LookupError, OSError, PermissionError):
-            pass
-        dest.chmod(0o600)
-        grant_operator_access(dest, recursive=False)
+        _publish_archive(username, dest)
         st = dest.stat()
         verify = verify_backup_file(dest)
         return {
@@ -813,7 +849,7 @@ def create_account_backup(username: str, schedule: str = "") -> dict[str, Any]:
         }
     except Exception:
         if dest.exists():
-            dest.unlink(missing_ok=True)
+            _remove_archive(dest)
         raise
     finally:
         shutil.rmtree(stage, ignore_errors=True)

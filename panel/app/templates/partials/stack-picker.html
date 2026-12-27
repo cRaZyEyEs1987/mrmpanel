@@ -24,6 +24,9 @@
         <option value="{{ s.id }}"
           data-versions="{{ (s.versions or [])|join(',') }}"
           data-default="{{ s.default_version or '' }}"
+          {% set eol = s|eol_versions %}
+          data-eol="{{ eol.runtime|join(',') }}"
+          data-app-eol="{{ eol.app|join(',') }}"
           data-app-versions='{{ (s.app_versions or [])|tojson }}'
           data-default-app="{{ s.default_app_version or '' }}"
           data-app-label="{{ s.app_version_label or 'App version' }}"

@@ -11,7 +11,7 @@ volumes:
 
 services:
   traefik:
-    image: traefik:v3.6
+    image: traefik:v3.8
     profiles: ["web"]
     restart: unless-stopped
     security_opt:
@@ -97,7 +97,10 @@ services:
       SSL_TYPE: manual
       SSL_CERT_PATH: /tmp/docker-mailserver/ssl/fullchain.pem
       SSL_KEY_PATH: /tmp/docker-mailserver/ssl/privkey.pem
-      PERMIT_DOCKER: network
+      # Site containers must log in to send mail, like any other client.
+      PERMIT_DOCKER: none
+      # Works around an alias being able to log in with another account's password.
+      ENABLE_QUOTAS: 0
       # Match ownership used when creating /home/.../maildir on the host
       DMS_VMAIL_UID: 5000
       DMS_VMAIL_GID: 5000
@@ -112,7 +115,7 @@ services:
 
   # Shared Adminer for MariaDB/Postgres — Traefik PathPrefix(/dbadmin) via adminer.yml
   adminer:
-    image: adminer:4.8.1
+    image: adminer:6.3.4
     container_name: mrmpanel-adminer
     profiles: ["web"]
     restart: unless-stopped
@@ -149,7 +152,7 @@ services:
   # One shared webmail installation for every hosted domain. Traefik routes
   # https://<managed-domain>/webmail/ here; no files are installed per site.
   roundcube:
-    image: roundcube/roundcubemail:1.7.3-apache
+    image: roundcube/roundcubemail:1.7.7-apache
     container_name: mrmpanel-roundcube
     profiles: ["webmail"]
     restart: unless-stopped
@@ -187,7 +190,7 @@ services:
   # Authoritative DNS — ns1/ns2 for all hosted domains (API on localhost only)
   # Image defaults: launch=gsqlite3, database=/var/lib/powerdns/pdns.sqlite3
   pdns:
-    image: powerdns/pdns-auth-49:4.9.17
+    image: powerdns/pdns-auth-49:4.9.21
     container_name: mrmpanel-pdns
     profiles: ["dns"]
     restart: unless-stopped

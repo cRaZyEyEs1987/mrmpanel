@@ -6,6 +6,7 @@
   <p class="muted">{{ features.hostname }} · {{ features.public_ip or 'no public IP' }} · v{{ features.version }}</p>
 </header>
 
+{% for line in alerts %}<p class="alert error">{{ line }}</p>{% endfor %}
 {% if flash_ok %}<p class="alert ok">{{ flash_ok }}</p>{% endif %}
 {% if flash_error %}<pre class="alert error service-error">{{ flash_error }}</pre>{% endif %}
 
