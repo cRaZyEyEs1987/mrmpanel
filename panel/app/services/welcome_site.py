@@ -128,9 +128,10 @@ def ensure_welcome_site(server_hostname: str, *, username: str = "admin") -> dic
         ),
         None,
     )
+    # This runs on every install and upgrade. Only a site created right now gets
+    # the welcome page: an existing homepage belongs to its owner.
     if not existing:
         sites.deploy_site(username, domain, "static-nginx", None)
-
-    domain_dir = users.ensure_domain_dir(username, domain)
-    _write_welcome_page(domain_dir, domain)
+        domain_dir = users.ensure_domain_dir(username, domain)
+        _write_welcome_page(domain_dir, domain)
     return {"username": username, "domain": domain}
