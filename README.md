@@ -20,7 +20,8 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 **Current release:** [latest on GitHub](https://github.com/cRaZyEyEs1987/mrmpanel/releases/latest)  
 **Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
-**0.4.x highlights:** full backup system — scheduled backups with integrity verification, offsite SSH/FTP delivery, account-wide archives, and job history; cascade user deletion with ownership review; automatic DKIM/DMARC provisioning; redesigned DNS record editor; background-cached dashboard (5 s → 0.15 s page loads); brute-force login throttling; databases bound to localhost by default; zero known CVEs (pip-audit in CI)
+**0.4.25 is a security release — upgrade all installs** (see [Upgrades](#upgrades)).  
+**0.4.x highlights:** 2FA for hosting users; alerts for failed backups, certificates and full disks; version choices per stack; full backup system — scheduled backups with integrity verification, offsite SSH/FTP delivery, account-wide archives, and job history; cascade user deletion with ownership review; automatic DKIM/DMARC provisioning; redesigned DNS record editor; background-cached dashboard (5 s → 0.15 s page loads); brute-force login throttling; databases bound to localhost by default; zero known CVEs (pip-audit in CI)
 
 **Videos:**
 
@@ -83,6 +84,13 @@ release. To pin an exact release for a reproducible box, set
 `MRMPANEL_VERSION=main` for the development branch.
 
 - **Before any `--force` upgrade:** `sudo mrmpanel-backup`
+- **Upgrade:** re-run the installer with `--force` and the same feature flags:
+  `curl -fsSL https://mrmpanel.hostingandstuff.online/install.sh | sudo bash -s -- --web --mail --mariadb --force`
+- **Coming from before 0.4.25:** sites must use SMTP authentication to send
+  mail; make a new backup (older ones cannot be restored from the panel); and
+  change old secrets with
+  `sudo /opt/mrmpanel/panel/.venv/bin/python /opt/mrmpanel/scripts/rotate-secrets.py --yes`
+  (git webhook URLs change)
 - **Rollback on the same server:** `sudo mrmpanel-restore /var/backups/mrmpanel/….tar.gz`,
   then re-run the installer pinned to the previous release
   (`MRMPANEL_VERSION=0.3.12 … --force`)
@@ -107,8 +115,10 @@ release. To pin an exact release for a reproducible box, set
 - **Site backups (users)** — create / download / restore / delete per-site and
   account-wide archives (files + linked DBs) under `/home/<user>/backups/`,
   with integrity verification and offsite delivery
-- **Database UI** — Adminer at `https://<domain>/dbadmin/` with one-click open
-- **Hosting users** with jailed SSH/SFTP and `/home/<user>/…` layouts
+- **Database UI** — Adminer at `https://<domain>/dbadmin/` opened from the panel's Databases page
+- **Hosting users** with jailed SSH/SFTP and `/home/<user>/…` layouts (users
+  work inside their site folders; the top level of `domains`, `config` and
+  `backups` is managed by the panel)
 - **Domains** owned by accounts (including separately owned subdomains)
 - **Sites** — WordPress (pick PHP 5.6–8.5 + compatible core, auto-install),
   Laravel (Composer create-project), PHP, Node, Python stacks, grouped by
@@ -117,7 +127,9 @@ release. To pin an exact release for a reproducible box, set
 - **Mail** — mailboxes under `/home/<user>/<email>/maildir`; optional SMTP
   **smarthost** relay in Settings for reliable outbound
 - **Webmail** — one shared Roundcube at `https://<domain>/webmail/` (passwordless **Open in webmail** from the Mail menu)
-- **Admin 2FA** — optional TOTP for the panel admin account
+- **2FA** — optional TOTP for the admin and hosting users
+- **Alerts** — dashboard warnings (and email with mail enabled) for failed
+  backups, expiring certificates and full disks
 - **Email security (users)** — per-domain SPF/DKIM/DMARC status and Enable missing
 - **DNS** — PowerDNS zones with Domains-page record editor (mail MX/SPF/DKIM/DMARC,
   NS/SOA, and ns1/ns2 glue locked), MX/SPF/DKIM/DMARC helpers, public NS pointing
