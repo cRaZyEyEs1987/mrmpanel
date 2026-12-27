@@ -330,6 +330,7 @@ def _run_container(
     port = int(stack.get("container_port", 80))
     mounts = _build_mounts(username, domain_dir, stack)
     env = _build_env(stack, db_info, username=username)
+    env.update((get_site(site_id) or {}).get("env_vars") or {})
     labels = _build_labels(site_id, username, domain, stack_id, cname, port)
 
     client = _client()
@@ -1401,6 +1402,54 @@ def refresh_site_tls(site_id: str) -> dict[str, Any]:
             except Exception:
                 pass
     return site
+
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+# These decide which account the web server runs as.
+_ENV_RESERVED = {"APPLICATION_UID", "APPLICATION_GID", "APPLICATION_USER", "APPLICATION_GROUP"}
+
+
+def parse_env_vars(text: str) -> dict[str, str]:
+    """NAME=value lines; blank lines and # comments are ignored."""
+    env: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        name = name.strip()
+        if not sep or not _ENV_NAME.fullmatch(name):
+            raise ValueError(f"Line {number}: use NAME=value")
+        if name in _ENV_RESERVED:
+            raise ValueError(f"{name} is set by the panel")
+        if "\x00" in value or len(value) > 4096:
+            raise ValueError(f"Line {number}: value is too long")
+        env[name] = value.strip()
+    if len(env) > 50:
+        raise ValueError("At most 50 variables")
+    return env
+
+
+def set_env_vars(site_id: str, text: str) -> dict[str, Any]:
+    """Save a site's variables and recreate its container so they apply."""
+    env = parse_env_vars(text)
+    site = update_site_meta(site_id, env_vars=env)
+    stack = get_stack(site.get("stack") or "")
+    if not stack:
+        raise ValueError("Unknown stack")
+    domain_dir = ensure_domain_dir(site["username"], site["domain"])
+    container, cname, _image = _run_container(
+        username=site["username"],
+        domain=site["domain"],
+        stack=stack,
+        stack_id=site["stack"],
+        version=site.get("version"),
+        domain_dir=domain_dir,
+        db_info=site.get("db"),
+        site_id=site_id,
+        app_version=site.get("app_version"),
+    )
+    return update_site_meta(site_id, container=cname, container_id=container.id)
 
 
 def site_files_directory(site: dict[str, Any]) -> Path | None:

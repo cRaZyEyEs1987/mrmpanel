@@ -436,6 +436,25 @@ def add_mailbox(email: str, password: str, username: str | None = None) -> Path 
     return maildir
 
 
+def set_mailbox_password(email: str, password: str, *, username: str | None = None) -> None:
+    if not load_features().get("mail"):
+        raise RuntimeError("Mail not installed")
+    email = _require_address(email)
+    if username:
+        _require_owner(email, username)
+    if len(password) < 8 or "\n" in password or "\r" in password:
+        raise ValueError("Password must be at least 8 characters on one line")
+    result = subprocess.run(
+        ["docker", "exec", "-i", _mail_container(), "setup", "email", "update", email],
+        input=f"{password}\n{password}\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("The mail server did not accept the new password")
+
+
 def delete_mailbox(email: str, *, username: str | None = None) -> None:
     """Remove a mailbox from docker-mailserver and clean local bookkeeping."""
     if not load_features().get("mail"):

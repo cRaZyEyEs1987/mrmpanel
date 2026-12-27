@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -639,8 +638,11 @@ def quarantine_file(file_path: str) -> dict[str, Any]:
             src.rename(dst)
         else:
             # Inside a hosting home: do not let a swapped-in link redirect the move.
-            with safefs.open_dir(src.parent) as parent:
-                os.rename(src.name, dst, src_dir_fd=parent)
+            # Copy then remove: site folders are separate mounts, so a rename fails.
+            data = safefs.read_bytes(src)
+            dst.touch(mode=0o600)
+            dst.write_bytes(data)
+            safefs.unlink(src)
         return {
             "status": "quarantined",
             "original_path": str(src),

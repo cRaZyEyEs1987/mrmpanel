@@ -13,7 +13,15 @@ read -r -p "Stop mrmpanel and remove containers? [y/N] " ans
 
 systemctl stop mrmpanel 2>/dev/null || true
 systemctl disable mrmpanel 2>/dev/null || true
-for unit in mrmpanel-alerts mrmpanel-versions mrmpanel-healthcheck; do
+systemctl disable mrmpanel-homes.service 2>/dev/null || true
+rm -f /etc/systemd/system/mrmpanel-homes.service
+# Strip setuid bits first: the folders lose their protection when unmounted.
+for dir in /home/*/domains /home/*/config; do
+  mountpoint -q "$dir" 2>/dev/null || continue
+  find "$dir" -xdev -type f -perm /6000 -exec chmod ug-s {} + 2>/dev/null || true
+  umount -l "$dir" 2>/dev/null || true
+done
+for unit in mrmpanel-cron mrmpanel-alerts mrmpanel-versions mrmpanel-healthcheck; do
   systemctl disable --now "${unit}.timer" 2>/dev/null || true
   rm -f "/etc/systemd/system/${unit}.timer" "/etc/systemd/system/${unit}.service"
 done

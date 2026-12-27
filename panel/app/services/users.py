@@ -435,6 +435,53 @@ def _require_real_dir(parent_fd: int, name: str) -> None:
         os.mkdir(name, 0o755, dir_fd=parent_fd)
 
 
+# Containers run tenant code, some of it as root, inside these folders. Without
+# nosuid a site could leave a root-owned setuid program for its user to run.
+NOSUID_SUBDIRS = ("domains", "config")
+
+
+def _is_nosuid_mount(path: Path) -> bool:
+    found = False
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        # The last mount listed for a point is the visible one.
+        if fields[4].encode().decode("unicode_escape") == str(path):
+            found = "nosuid" in fields[5].split(",")
+    return found
+
+
+def _strip_privileges(path: Path) -> None:
+    """Remove setuid, setgid and file capabilities already left in a folder."""
+    for _rel, _dirs, files, fd in safefs.walk(path):
+        for name in files:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                mode = os.fstat(handle).st_mode
+                if mode & (stat.S_ISUID | stat.S_ISGID):
+                    os.fchmod(handle, stat.S_IMODE(mode) & ~(stat.S_ISUID | stat.S_ISGID))
+                if "security.capability" in os.listxattr(handle):
+                    os.removexattr(handle, "security.capability")
+            finally:
+                os.close(handle)
+
+
+def _mount_nosuid(path: Path) -> None:
+    if os.geteuid() != 0 or _is_nosuid_mount(path):
+        return
+    for command in (
+        ["mount", "--bind", str(path), str(path)],
+        ["mount", "-o", "remount,bind,nosuid,nodev", str(path)],
+    ):
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            # Fail closed: no site is started on an unprotected folder.
+            raise OSError(f"Could not protect {path}: {result.stderr.strip()}")
+    _strip_privileges(path)
+
+
 def harden_home(username: str) -> None:
     """Make the mounted folders of a hosting home safe for root to use.
 
@@ -474,6 +521,8 @@ def harden_home(username: str) -> None:
                 seen = os.stat(sub, dir_fd=home_fd, follow_symlinks=False)
                 if (seen.st_dev, seen.st_ino) != (info.st_dev, info.st_ino):
                     raise safefs.UnsafePath(f"{home / sub} changed while being secured")
+    for sub in NOSUID_SUBDIRS:
+        _mount_nosuid(home / sub)
     for directory in changed:
         if directory.name != "config":
             grant_operator_access(directory, recursive=False)
@@ -484,6 +533,13 @@ def unlock_home(username: str) -> None:
     home = user_home(username)
     if not home.is_dir():
         return
+    if os.geteuid() == 0:
+        for sub in NOSUID_SUBDIRS:
+            path = home / sub
+            if path.is_dir() and not path.is_symlink():
+                _strip_privileges(path)
+                if _is_nosuid_mount(path):
+                    subprocess.run(["umount", "-l", str(path)], check=False, capture_output=True)
     names = [*LOCKED_SUBDIRS, *(p.name for p in home.iterdir() if "@" in p.name)]
     for name in names:
         try:

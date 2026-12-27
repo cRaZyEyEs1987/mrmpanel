@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.25"
+MRMPANEL_VERSION="0.4.26"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1128,6 +1128,13 @@ install_systemd_unit() {
   install -m 0644 "${INSTALL_ROOT}/panel/mrmpanel-alerts.timer" /etc/systemd/system/mrmpanel-alerts.timer
   systemctl daemon-reload
   systemctl enable --now mrmpanel-alerts.timer >/dev/null 2>&1 || warn "Could not enable the alert timer"
+  local unit
+  for unit in mrmpanel-cron.service mrmpanel-cron.timer mrmpanel-homes.service; do
+    install -m 0644 "${INSTALL_ROOT}/panel/${unit}" "/etc/systemd/system/${unit}"
+  done
+  systemctl daemon-reload
+  systemctl enable --now mrmpanel-cron.timer >/dev/null 2>&1 || warn "Could not enable the cron timer"
+  systemctl enable mrmpanel-homes.service >/dev/null 2>&1 || warn "Could not enable home protection at boot"
   systemctl enable mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   systemctl restart mrmpanel-healthcheck.timer >/dev/null 2>&1 || true
   # restart, not "enable --now": an upgrade must pick up the new panel code

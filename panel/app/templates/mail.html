@@ -88,6 +88,11 @@
             <input type="hidden" name="email" value="{{ m }}">
             <button type="submit">Open in webmail</button>
           </form>
+          <form method="post" action="/mail/password" class="inline">
+            <input type="hidden" name="email" value="{{ m }}">
+            <input type="password" name="password" required minlength="8" placeholder="New password" autocomplete="new-password">
+            <button type="submit">Change password</button>
+          </form>
           <form method="post" action="/mail/delete" class="inline" onsubmit="return confirm('Delete mailbox {{ m }} and its mail data?');">
             <input type="hidden" name="email" value="{{ m }}">
             <button type="submit" class="btn-danger">Delete</button>

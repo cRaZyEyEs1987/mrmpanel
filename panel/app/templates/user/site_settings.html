@@ -101,6 +101,41 @@
 {% endif %}
 
 <section class="card-form">
+  <h2>Environment variables</h2>
+  <p class="muted">One NAME=value per line. Saving recreates the container.</p>
+  <form method="post" action="/u/sites/{{ site.id }}/env">
+    <label>Variables<textarea name="env_vars" rows="6" spellcheck="false" style="width:100%;font-family:var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:0.75rem;">{{ env_text }}</textarea></label>
+    <p><button type="submit">Save variables</button></p>
+  </form>
+</section>
+
+<section class="card-form">
+  <h2>Scheduled tasks (cron)</h2>
+  <p class="muted">Commands run inside this site's container, in server time, and stop after 5 minutes.
+  {% if site.stack == 'wordpress' %}WordPress: <code>*/5 * * * *</code> with <code>php wp-cron.php</code>.{% elif site.stack == 'laravel' %}Laravel: <code>* * * * *</code> with <code>php artisan schedule:run</code>.{% endif %}</p>
+  {% if cron_jobs %}
+  <table class="data">
+    <thead><tr><th>Schedule</th><th>Command</th><th>Last run</th><th></th></tr></thead>
+    <tbody>
+    {% for job in cron_jobs %}
+      <tr>
+        <td><code>{{ job.schedule }}</code></td>
+        <td><code style="word-break:break-all">{{ job.command }}</code></td>
+        <td>{% if job.last_run %}{{ job.last_run }} · {{ job.status }}{% if job.output %}<details><summary>Output</summary><pre class="code">{{ job.output }}</pre></details>{% endif %}{% else %}not yet{% endif %}</td>
+        <td><form method="post" action="/u/sites/{{ site.id }}/cron/{{ job.id }}/delete" class="inline"><button type="submit" class="btn-danger">Delete</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <form method="post" action="/u/sites/{{ site.id }}/cron" class="grid-form">
+    <label>Schedule<input type="text" name="schedule" required placeholder="*/5 * * * *"></label>
+    <label>Command<input type="text" name="command" required maxlength="500" style="width:100%"></label>
+    <button type="submit">Add task</button>
+  </form>
+</section>
+
+<section class="card-form">
   <h2>Git deploy on push</h2>
   <p class="muted">Auto-deploy this site when you push. Paste the webhook URL into your repository's webhook settings (GitHub or GitLab). The repository below is what gets deployed — the webhook payload is only used as a trigger.</p>
   {% if webhook_url %}

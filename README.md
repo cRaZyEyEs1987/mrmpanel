@@ -20,7 +20,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 **Current release:** [latest on GitHub](https://github.com/cRaZyEyEs1987/mrmpanel/releases/latest)  
 **Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
-**0.4.25 is a security release — upgrade all installs** (see [Upgrades](#upgrades)).  
+**0.4.26 fixes an important security issue — upgrade all installs now** (see [Upgrades](#upgrades)).  
 **0.4.x highlights:** 2FA for hosting users; alerts for failed backups, certificates and full disks; version choices per stack; full backup system — scheduled backups with integrity verification, offsite SSH/FTP delivery, account-wide archives, and job history; cascade user deletion with ownership review; automatic DKIM/DMARC provisioning; redesigned DNS record editor; background-cached dashboard (5 s → 0.15 s page loads); brute-force login throttling; databases bound to localhost by default; zero known CVEs (pip-audit in CI)
 
 **Videos:**
@@ -123,8 +123,10 @@ release. To pin an exact release for a reproducible box, set
 - **Sites** — WordPress (pick PHP 5.6–8.5 + compatible core, auto-install),
   Laravel (Composer create-project), PHP, Node, Python stacks, grouped by
   language with version choices; a daily check adds new releases
+- **Scheduled tasks** — cron jobs per site, run inside the site container
+- **Environment variables** — set per site from its settings page
 - **Databases** — MariaDB / PostgreSQL, site-linked or standalone
-- **Mail** — mailboxes under `/home/<user>/<email>/maildir`; optional SMTP
+- **Mail** — change mailbox passwords from the panel; mailboxes under `/home/<user>/<email>/maildir`; optional SMTP
   **smarthost** relay in Settings for reliable outbound
 - **Webmail** — one shared Roundcube at `https://<domain>/webmail/` (passwordless **Open in webmail** from the Mail menu)
 - **2FA** — optional TOTP for the admin and hosting users

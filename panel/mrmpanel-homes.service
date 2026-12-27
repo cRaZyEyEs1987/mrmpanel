@@ -1,0 +1,16 @@
+[Unit]
+Description=Protect hosting home folders before anyone can log in
+Before=sshd.service ssh.service docker.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mrmpanel/panel
+EnvironmentFile=-/etc/mrmpanel/panel.env
+Environment=MRMPANEL_DATA=/var/lib/mrmpanel
+Environment=MRMPANEL_STACKS=/opt/mrmpanel/stacks
+ExecStart=/opt/mrmpanel/panel/.venv/bin/python -c "from app.services.users import harden_all_homes; print(harden_all_homes())"
+Environment=MRMPANEL_FEATURES=/var/lib/mrmpanel/features.json
+
+[Install]
+WantedBy=multi-user.target

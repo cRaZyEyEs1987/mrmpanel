@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Form, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -32,6 +33,7 @@ from .services import (
     antivirus,
     backups,
     certs,
+    cron,
     databases,
     deploy_jobs,
     dns,
@@ -1451,6 +1453,47 @@ async def mail_add_mailbox(
     )
 
 
+@app.post("/mail/password")
+async def mail_mailbox_password(
+    request: Request, email: str = Form(...), password: str = Form(...)
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    email = email.strip().lower()
+    domain = email.split("@", 1)[1] if "@" in email else ""
+    try:
+        selected = selected_admin_user(request)
+        allowed = domains.domain_names_for_user(selected) if selected else [
+            item["domain"] for item in domains.list_domains()
+        ]
+        if domain not in allowed:
+            raise ValueError("Mailbox domain is outside the selected account scope")
+        mail.set_mailbox_password(email, password)
+        ok = f"Password changed for {email}"
+    except Exception as e:
+        error = str(e)
+    return templates.TemplateResponse(
+        request, "mail.html", _admin_mail_ctx(request, domain, error=error, ok=ok)
+    )
+
+
+@app.post("/u/mail/password")
+async def user_mail_mailbox_password(
+    request: Request, email: str = Form(...), password: str = Form(...)
+):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        mail.set_mailbox_password(email, password, username=gate["username"])
+        request.session["u_mail_ok"] = f"Password changed for {email}"
+    except Exception as e:  # noqa: BLE001
+        request.session["u_mail_error"] = str(e)
+    return RedirectResponse("/u/mail", status_code=303)
+
+
 @app.post("/mail/delete")
 async def mail_delete_mailbox(request: Request, email: str = Form(...)):
     gate = require_admin(request)
@@ -2383,6 +2426,8 @@ def _site_settings_ctx(
         mail_guidance=mail.dns_guidance(mail_domain),
         mail_domain=mail_domain,
         php_ini=php_ini,
+        env_text="\n".join(f"{k}={v}" for k, v in (site.get("env_vars") or {}).items()),
+        cron_jobs=cron.list_jobs(site),
         stack_versions=stacks.stack_versions(stack),
         eol_runtime=stacks.eol_versions(stack)["runtime"],
         current_version=sites.site_display_version(site),
@@ -2481,6 +2526,53 @@ async def user_site_settings_save(
         "user/site_settings.html",
         _site_settings_ctx(request, site, php_ini, error=error, ok=ok),
     )
+
+
+@app.post("/u/sites/{site_id}/env")
+async def user_site_env(request: Request, site_id: str, env_vars: str = Form("")):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    if not sites.site_owned_by(site_id, gate["username"]):
+        return RedirectResponse("/u/sites", status_code=303)
+    try:
+        await run_in_threadpool(sites.set_env_vars, site_id, env_vars)
+        request.session["u_site_ok"] = "Variables saved and the container recreated"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/cron")
+async def user_site_cron_add(
+    request: Request, site_id: str, schedule: str = Form(""), command: str = Form("")
+):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    if not sites.site_owned_by(site_id, gate["username"]):
+        return RedirectResponse("/u/sites", status_code=303)
+    try:
+        cron.add_job(site_id, schedule, command)
+        request.session["u_site_ok"] = "Scheduled task added"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
+
+
+@app.post("/u/sites/{site_id}/cron/{job_id}/delete")
+async def user_site_cron_delete(request: Request, site_id: str, job_id: str):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    if not sites.site_owned_by(site_id, gate["username"]):
+        return RedirectResponse("/u/sites", status_code=303)
+    try:
+        cron.delete_job(site_id, job_id)
+        request.session["u_site_ok"] = "Scheduled task removed"
+    except Exception as exc:  # noqa: BLE001
+        request.session["u_site_error"] = str(exc)
+    return RedirectResponse(f"/u/sites/{site_id}/settings", status_code=303)
 
 
 @app.post("/u/sites/{site_id}/deploy-settings")
@@ -2756,8 +2848,8 @@ async def user_mail(request: Request):
             guidance=mail.dns_guidance(selected) if selected else None,
             mailboxes=mail.list_mailboxes_for_domains(domains),
             domain_warnings=mail.user_domain_warnings(username, domains),
-            error=None,
-            ok=None,
+            error=request.session.pop("u_mail_error", None),
+            ok=request.session.pop("u_mail_ok", None),
             dkim_result=None,
         ),
     )
