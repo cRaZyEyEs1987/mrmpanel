@@ -37,7 +37,7 @@ def list_stacks(available_only: bool = True, refreshed: bool = True) -> list[dic
 # Picker order and wording. Stack ids are unchanged so existing sites keep working.
 FAMILIES = (
     ("wordpress", "WordPress", "CMS with automatic database and admin setup", ("wordpress",)),
-    ("php", "PHP", "Plain PHP (nginx or Apache) or Laravel", ("php-nginx-fpm", "php-apache", "laravel")),
+    ("php", "PHP", "Plain PHP (nginx or Apache) or Laravel", ("php-nginx-fpm", "php-apache", "php-apache-mysql", "laravel")),
     ("node", "Node.js", "Express or Next.js", ("node-express", "node-next")),
     ("python", "Python", "Django, FastAPI or Flask", ("python-django", "python-fastapi", "python-flask")),
     ("static", "Static", "HTML, CSS and JavaScript files", ("static-nginx",)),

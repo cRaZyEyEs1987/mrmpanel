@@ -99,3 +99,28 @@ def test_legacy_webhook_retired(client):
 def test_webhook_rejects_bad_secret(client):
     r = client.post("/webhook/git/someuser__example.com/badsecret", content=b"{}")
     assert r.status_code in (403, 404)
+
+
+def test_import_page_requires_admin(client):
+    r = client.get("/import", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_import_page_for_admin(client):
+    import sys
+
+    token = _csrf(client)
+    client.post("/login", data={"username": "admin", "password": "x", "csrf_token": token})
+    data_dir = sys.modules["app.main"].get_settings().data_dir
+    pw = (data_dir / "secrets" / "admin_password").read_text().strip()
+    client.post("/login", data={"username": "admin", "password": pw, "csrf_token": token})
+    (data_dir / "imports").mkdir(parents=True, exist_ok=True)
+    (data_dir / "imports" / "example.com.tar.gz").write_bytes(b"x")
+    r = client.get("/import")
+    assert r.status_code == 200 and "example.com.tar.gz" in r.text
+    token = re.search(r'name="csrf_token" value="([^"]+)"', r.text).group(1)
+    r = client.post(
+        "/import",
+        data={"archive": "example.com.tar.gz", "password": "short", "csrf_token": token},
+    )
+    assert "at least 10 characters" in r.text

@@ -20,7 +20,8 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 **Current release:** [latest on GitHub](https://github.com/cRaZyEyEs1987/mrmpanel/releases/latest)  
 **Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
-**0.4.26 fixes an important security issue — upgrade all installs now** (see [Upgrades](#upgrades)).  
+**0.4.26 fixes an important security issue — upgrade anything older now** (see [Upgrades](#upgrades)).  
+**New in 0.4.27:** [import from Virtualmin](docs/virtualmin-import.md), mail server upgrade, and a fix for webmail locking itself out.  
 **0.4.x highlights:** 2FA for hosting users; alerts for failed backups, certificates and full disks; version choices per stack; full backup system — scheduled backups with integrity verification, offsite SSH/FTP delivery, account-wide archives, and job history; cascade user deletion with ownership review; automatic DKIM/DMARC provisioning; redesigned DNS record editor; background-cached dashboard (5 s → 0.15 s page loads); brute-force login throttling; databases bound to localhost by default; zero known CVEs (pip-audit in CI)
 
 **Videos:**

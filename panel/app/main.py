@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Any
@@ -25,9 +26,7 @@ from . import auth as auth_mod
 from .auth import authenticate, is_admin, is_hosting_user
 from .config import ensure_data_dirs, get_settings, load_features, save_features
 from .csrf import CSRFMiddleware, ensure_csrf_token
-from .services import (
-    adminer as adminer_svc,
-)
+from .services import adminer as adminer_svc
 from .services import (
     alerts,
     antivirus,
@@ -54,6 +53,7 @@ from .services import (
     statuscache,
     updates,
     users,
+    virtualmin_import,
     webmail_sso,
     wp_actions,
 )
@@ -1718,6 +1718,56 @@ def _settings_ctx(
         totp_enabled=auth_mod.admin_totp_enabled(),
         totp_pending=totp_pending or request.session.get("totp_pending"),
     )
+
+
+@app.get("/import", response_class=HTMLResponse)
+async def import_page(request: Request, job: str = ""):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    current = None
+    if re.fullmatch(r"[0-9a-f]{16}", job):
+        current = deploy_jobs.get_job(job)
+    if current and current.get("kind") != "virtualmin_import":
+        current = None
+    return templates.TemplateResponse(request,
+        "import.html",
+        ctx(
+            request,
+            archives=virtualmin_import.list_archives(),
+            folder=str(virtualmin_import.imports_dir()),
+            job=current,
+            error=request.session.pop("import_error", None),
+        ),
+    )
+
+
+@app.post("/import")
+async def import_start(
+    request: Request, archive: str = Form(...), password: str = Form(...)
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        path = virtualmin_import.archive_path(archive)
+        if len(password) < 10:
+            raise ValueError("The password needs at least 10 characters")
+        if deploy_jobs.latest_active("virtualmin_import"):
+            raise ValueError("Another import is still running")
+    except ValueError as exc:
+        request.session["import_error"] = str(exc)
+        return RedirectResponse("/import", status_code=303)
+    job = deploy_jobs.create_job("virtualmin_import", {"archive": path.name})
+
+    def work(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
+        result = virtualmin_import.run_import(path, password=password, progress=progress)
+        # The password is not kept in the job file.
+        result.pop("panel_password", None)
+        return result
+
+    deploy_jobs.run_in_background(job["id"], work)
+    return RedirectResponse(f"/import?job={job['id']}", status_code=303)
 
 
 @app.get("/settings", response_class=HTMLResponse)

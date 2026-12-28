@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.26"
+MRMPANEL_VERSION="0.4.27"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1220,6 +1220,55 @@ PY
   warn "Mail security auto-provisioning deferred — mail container not ready; use Settings mail security to finish"
 }
 
+# A new mail server version must answer on its ports, or the previous one is put back.
+mail_ports_ready() {
+  local i
+  for i in $(seq 1 60); do
+    if docker exec mrmpanel-mail bash -c \
+      'l="$(ss -lnt)"; for p in 25 587 993; do grep -q ":$p " <<<"$l" || exit 1; done' \
+      >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 3
+  done
+  return 1
+}
+
+check_mail_upgrade() {
+  local previous="$1" current
+  [[ "$FEATURE_MAIL" == "1" && -n "$previous" ]] || return 0
+  current="$(docker inspect -f '{{.Config.Image}}' mrmpanel-mail 2>/dev/null || true)"
+  [[ "$current" != "$previous" ]] || return 0
+  log "Mail server upgraded to ${current##*:} — checking that it answers…"
+  if mail_ports_ready; then
+    log "Mail server ${current##*:} is up"
+    return 0
+  fi
+  warn "Mail server ${current##*:} did not start — going back to ${previous##*:}"
+  sed -i "s#^\( *image: \)ghcr.io/docker-mailserver/docker-mailserver:.*#\1${previous}#" \
+    "${COMPOSE_DIR}/docker-compose.yml"
+  (cd "$COMPOSE_DIR" && docker compose --profile mail up -d --force-recreate mail) \
+    || warn "Could not restart the previous mail server"
+  mail_ports_ready || warn "Mail is not answering — see: docker logs mrmpanel-mail"
+}
+
+# Every webmail login reaches the mail server from the webmail container. Banning
+# that address locks everyone out, so it is exempt; the proxy limits guessing.
+prepare_mail_fail2ban() {
+  [[ "$FEATURE_MAIL" == "1" ]] || return 0
+  local file="${DATA_ROOT}/mail/config/fail2ban-jail.cf"
+  mkdir -p "$(dirname "$file")"
+  if [[ -f "$file" ]] && ! grep -q '^# Managed by mrmpanel' "$file"; then
+    warn "Keeping your own ${file}; make sure it does not ban the webmail container"
+    return 0
+  fi
+  cat > "$file" <<'F2B'
+# Managed by mrmpanel. Delete this line to keep your own changes.
+[DEFAULT]
+ignorecommand = getent ahostsv4 roundcube | cut -d' ' -f1 | grep -qxF '<ip>'
+F2B
+}
+
 prepare_mail_tls() {
   [[ "$FEATURE_MAIL" == "1" ]] || return 0
   local dir="${DATA_ROOT}/mail/config/ssl"
@@ -1430,6 +1479,9 @@ PY
   ) || warn "Could not seed hosting plans"
 
   prepare_mail_tls
+  prepare_mail_fail2ban
+  local mail_image_before
+  mail_image_before="$(docker inspect -f '{{.Config.Image}}' mrmpanel-mail 2>/dev/null || true)"
   local args=()
   IFS=',' read -ra PARTS <<< "$profiles"
   for p in "${PARTS[@]}"; do
@@ -1471,6 +1523,7 @@ PYEND
   secure_accounts
   bootstrap_mail_account
   sync_mail_tls
+  check_mail_upgrade "$mail_image_before"
   sync_webmail_routes
   bootstrap_webmail_sso
   # PYTHONPATH for bootstrap_dns_zone

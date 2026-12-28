@@ -66,7 +66,7 @@ services:
       - "${MRMPANEL_DB_BIND:-127.0.0.1}:5432:5432"
 
   mail:
-    image: ghcr.io/docker-mailserver/docker-mailserver:15.1.0
+    image: ghcr.io/docker-mailserver/docker-mailserver:18.1.2
     container_name: mrmpanel-mail
     profiles: ["mail"]
     hostname: ${MRMPANEL_HOSTNAME:-mail}
@@ -98,7 +98,7 @@ services:
       SSL_CERT_PATH: /tmp/docker-mailserver/ssl/fullchain.pem
       SSL_KEY_PATH: /tmp/docker-mailserver/ssl/privkey.pem
       # Site containers must log in to send mail, like any other client.
-      PERMIT_DOCKER: none
+      DMS_TRUSTED_NETWORKS: none
       # Works around an alias being able to log in with another account's password.
       ENABLE_QUOTAS: 0
       # Match ownership used when creating /home/.../maildir on the host

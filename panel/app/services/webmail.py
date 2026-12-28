@@ -55,6 +55,17 @@ def sync_routes() -> dict[str, Any]:
         "      stripPrefix:",
         "        prefixes:",
         "          - /webmail",
+        # Per visitor: the mail server cannot see who is behind webmail.
+        "    webmail-login-limit:",
+        "      rateLimit:",
+        "        average: 6",
+        "        period: 1m",
+        "        burst: 10",
+        "    webmail-post-limit:",
+        "      rateLimit:",
+        "        average: 30",
+        "        period: 1m",
+        "        burst: 60",
         "  routers:",
     ]
 
@@ -84,6 +95,26 @@ def sync_routes() -> dict[str, Any]:
                 "        certResolver: letsencrypt",
             ]
         )
+        # The login form, and any other POST that could carry a login.
+        for name, extra, priority, limit in (
+            ("login", " && Query(`_task`, `login`)", 1020, "webmail-login-limit"),
+            ("post", "", 1010, "webmail-post-limit"),
+        ):
+            lines.extend(
+                [
+                    f"    {router}-{name}:",
+                    f"      rule: \"{rule} && Method(`POST`){extra}\"",
+                    "      entryPoints:",
+                    "        - websecure",
+                    f"      priority: {priority}",
+                    "      middlewares:",
+                    f"        - {limit}",
+                    "        - webmail-strip-prefix",
+                    "      service: mrmpanel-webmail",
+                    "      tls:",
+                    "        certResolver: letsencrypt",
+                ]
+            )
 
     lines.extend(
         [

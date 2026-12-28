@@ -102,7 +102,8 @@ def exec_command(site: dict[str, Any], command: str) -> list[str]:
     """The same account the site's web server uses, where the image has one."""
     stack = str(site.get("stack") or "")
     user = {"wordpress": "www-data", "laravel": "application",
-            "php-apache": "application", "php-nginx-fpm": "application"}.get(stack)
+            "php-apache": "application", "php-nginx-fpm": "application",
+            "php-apache-mysql": "application"}.get(stack)
     as_user = ["-u", user] if user else []
     return ["docker", "exec", *as_user, str(site["container"]),
             "timeout", str(TIMEOUT), "sh", "-c", command]

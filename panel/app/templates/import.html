@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Import — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Import from Virtualmin</h1>
+  <p class="muted">Brings over website files, MariaDB databases, mailboxes and their mail. DNS records, certificates, cron jobs and mail aliases are not imported.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+
+{% if job %}
+<section class="card-form">
+  <h2>{{ job.meta.archive }}</h2>
+  {% if job.status in ['queued', 'running'] %}
+    <p>Importing… {{ job.progress }}% — {{ job.logs[-1].msg if job.logs else '' }}</p>
+    <script>setTimeout(function () { location.reload(); }, 3000);</script>
+  {% elif job.status == 'error' %}
+    <p class="alert error">{{ job.error }}</p>
+  {% else %}
+    <p class="alert ok">{{ job.result.domain }} imported for user {{ job.result.username }}.</p>
+    <ul>{% for line in job.result.report %}<li>{{ line }}</li>{% endfor %}</ul>
+    <p class="muted tiny">The user signs in with the password you entered.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="ops-section">
+  <h2>Backups</h2>
+  <p class="muted">Copy Virtualmin's per-domain <code>.tar.gz</code> files into <code>{{ folder }}</code> on this server (as root).</p>
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>File</th><th>Size</th><th></th></tr></thead>
+      <tbody>
+      {% for a in archives %}
+        <tr>
+          <td><code>{{ a.name }}</code></td>
+          <td>{{ a.size_mb }} MB</td>
+          <td>
+            <form method="post" action="/import">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="archive" value="{{ a.name }}">
+              <input type="password" name="password" minlength="10" required autocomplete="new-password" placeholder="Password for the new user">
+              <button type="submit">Import</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" class="muted">No backups found.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
