@@ -105,5 +105,38 @@
   {% endfor %}
   </tbody>
 </table>
+
+<section class="card-form">
+  <h2>Mail aliases</h2>
+  <p class="muted">Mail sent to the alias is delivered to the address it forwards to.</p>
+  <form method="post" action="/mail/alias" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="email" name="alias" required placeholder="sales@{{ selected_domain or 'example.com' }}">
+    <input type="email" name="target" required placeholder="Forwards to">
+    <button type="submit">Add alias</button>
+  </form>
+  <table class="data">
+    <thead><tr><th>Alias</th><th>Forwards to</th><th></th></tr></thead>
+    <tbody>
+    {% for a in aliases %}
+      <tr>
+        <td>{{ a.alias }}</td>
+        <td>{{ a.target }}</td>
+        <td>
+          <form method="post" action="/mail/alias" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="alias" value="{{ a.alias }}">
+            <input type="hidden" name="target" value="{{ a.target }}">
+            <input type="hidden" name="action" value="delete">
+            <button type="submit" class="btn-danger">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">No aliases yet</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
 {% endif %}
 {% endblock %}

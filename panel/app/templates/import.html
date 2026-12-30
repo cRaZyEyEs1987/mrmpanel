@@ -1,9 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Import — {{ title }}{% endblock %}
 {% block content %}
+{% macro options(label) %}
+  <input type="password" name="password" minlength="10" required autocomplete="new-password" placeholder="Password for the new user">
+  <label class="check"><input type="checkbox" name="copy_dns" checked> DNS records</label>
+  <button type="submit">{{ label }}</button>
+{% endmacro %}
 <header class="page-head">
   <h1>Import from Virtualmin</h1>
-  <p class="muted">Brings over website files, MariaDB databases, mailboxes and their mail. DNS records, certificates, cron jobs and mail aliases are not imported.</p>
+  <p class="muted">Brings over website files, MariaDB databases, mailboxes, their mail and aliases. DNS records are optional, and old server addresses in them are changed to this server's. Certificates, cron jobs and PHP settings are not imported.</p>
 </header>
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
 
@@ -23,9 +28,54 @@
 </section>
 {% endif %}
 
+<section class="card-form">
+  <h2>Connect to your Virtualmin server</h2>
+  <p class="muted">On the old server, as root, add this key to <code>/root/.ssh/authorized_keys</code>. It gives this panel root access there, so remove it when you have finished moving.</p>
+  <pre class="code" style="white-space:pre-wrap;word-break:break-all">{{ public_key }}</pre>
+  <form method="post" action="/import/connect" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="text" name="host" required placeholder="Old server IP or hostname" value="{{ server.host or '' }}">
+    <input type="number" name="port" min="1" max="65535" value="{{ server.port or 22 }}">
+    <button type="submit">Connect</button>
+  </form>
+  {% if server %}
+  <table class="data">
+    <thead><tr><th>Domain on {{ server.host }}</th><th></th></tr></thead>
+    <tbody>
+    {% for d in server.domains %}
+      <tr>
+        <td>{{ d }}</td>
+        <td>
+          <form method="post" action="/import/remote" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="domain" value="{{ d }}">
+            {{ options('Move here') }}
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="2" class="muted">No domains found.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/import/disconnect" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Disconnect</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card-form">
+  <h2>Or upload a backup</h2>
+  <p class="muted">A Virtualmin per-domain <code>.tar.gz</code> file. You can also copy files into <code>{{ folder }}</code> (as root).</p>
+  <input type="file" id="backup-file" accept=".gz">
+  <button type="button" id="backup-upload">Upload</button>
+  <progress id="backup-progress" max="100" value="0" hidden></progress>
+  <p class="alert error" id="backup-error" hidden></p>
+</section>
+
 <section class="ops-section">
-  <h2>Backups</h2>
-  <p class="muted">Copy Virtualmin's per-domain <code>.tar.gz</code> files into <code>{{ folder }}</code> on this server (as root).</p>
+  <h2>Backups on this server</h2>
   <div class="table-wrap">
     <table class="data">
       <thead><tr><th>File</th><th>Size</th><th></th></tr></thead>
@@ -35,19 +85,46 @@
           <td><code>{{ a.name }}</code></td>
           <td>{{ a.size_mb }} MB</td>
           <td>
-            <form method="post" action="/import">
+            <form method="post" action="/import" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="archive" value="{{ a.name }}">
-              <input type="password" name="password" minlength="10" required autocomplete="new-password" placeholder="Password for the new user">
-              <button type="submit">Import</button>
+              <input type="text" name="old_ip" placeholder="Other old IP (optional)">
+              {{ options('Import') }}
             </form>
           </td>
         </tr>
       {% else %}
-        <tr><td colspan="3" class="muted">No backups found.</td></tr>
+        <tr><td colspan="3" class="muted">No backups yet.</td></tr>
       {% endfor %}
       </tbody>
     </table>
   </div>
 </section>
+
+<script>
+document.getElementById('backup-upload').addEventListener('click', async function () {
+  const file = document.getElementById('backup-file').files[0];
+  if (!file) return;
+  const bar = document.getElementById('backup-progress');
+  const error = document.getElementById('backup-error');
+  const piece = 8 * 1024 * 1024;
+  this.disabled = true; bar.hidden = false; error.hidden = true;
+  try {
+    for (let offset = 0; offset < file.size; offset += piece) {
+      const last = offset + piece >= file.size ? 1 : 0;
+      const reply = await fetch('/import/upload?name=' + encodeURIComponent(file.name) + '&offset=' + offset + '&last=' + last, {
+        method: 'POST',
+        headers: {'X-CSRF-Token': {{ csrf_token|tojson }}, 'Content-Type': 'application/octet-stream'},
+        body: file.slice(offset, offset + piece)
+      });
+      const answer = await reply.json().catch(() => ({}));
+      if (!reply.ok || !answer.ok) throw new Error(answer.error || 'Upload failed');
+      bar.value = Math.min(100, (offset + piece) / file.size * 100);
+    }
+    location.href = '/import';
+  } catch (e) {
+    error.textContent = e.message; error.hidden = false; this.disabled = false;
+  }
+});
+</script>
 {% endblock %}

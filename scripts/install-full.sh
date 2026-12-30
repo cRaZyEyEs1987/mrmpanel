@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04)
+# mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04, Debian 12–13)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.27"
+MRMPANEL_VERSION="0.4.28"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -167,7 +167,12 @@ detect_os() {
       [[ "$OS_VER" == "24.04" ]] || die "Supported Ubuntu: 24.04 only (got $OS_VER)"
       PKG_MGR="apt"
       ;;
-    *) die "Unsupported OS: $OS_ID $OS_VER (need Alma/Rocky/RHEL 9–10 or Ubuntu 24.04)" ;;
+    debian)
+      [[ "$OS_MAJOR" == "12" || "$OS_MAJOR" == "13" ]] \
+        || die "Supported Debian: 12–13 only (got ${OS_VER:-testing/unstable})"
+      PKG_MGR="apt"
+      ;;
+    *) die "Unsupported OS: $OS_ID $OS_VER (need Alma/Rocky/RHEL 9–10, Ubuntu 24.04 or Debian 12–13)" ;;
   esac
   log "Detected $PRETTY_NAME"
 }
@@ -187,7 +192,8 @@ service_active() {
 port_in_use() {
   local port="$1"
   if command -v ss &>/dev/null; then
-    ss -tlnp | grep -qE ":${port}\\s" && return 0
+    # Ubuntu's DNS stub on port 53 is expected: free_dns_port turns it off.
+    ss -tlnp | grep -E ":${port}\\s" | grep -qv '"systemd-resolve"' && return 0
   fi
   return 1
 }
@@ -240,6 +246,21 @@ preflight() {
     exit 1
   fi
   log "Preflight OK"
+}
+
+# Ubuntu runs a local DNS stub on port 53, which the DNS server needs. Turn the
+# stub off and point the system at the real upstream resolvers instead.
+free_dns_port() {
+  [[ "$FEATURE_DNS" == "1" ]] || return 0
+  ss -lntup 2>/dev/null | grep -E ':53\s' | grep -q '"systemd-resolve"' || return 0
+  local upstream=/run/systemd/resolve/resolv.conf
+  grep -q '^nameserver' "$upstream" 2>/dev/null \
+    || die "No upstream DNS server in ${upstream}; re-run with --no-dns or fix DNS first"
+  log "Freeing port 53: turning off the systemd-resolved stub listener"
+  mkdir -p /etc/systemd/resolved.conf.d
+  printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/mrmpanel.conf
+  ln -sfn "$upstream" /etc/resolv.conf
+  systemctl restart systemd-resolved
 }
 
 get_public_ip() {
@@ -421,11 +442,11 @@ install_deps() {
     dnf -y install curl ca-certificates gnupg2 dnf-plugins-core bind-utils openssl tar gzip acl sshpass
   else
     apt-get update -y
-    DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates gnupg openssl dnsutils tar gzip acl sshpass
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates gnupg openssl dnsutils tar gzip acl sshpass sudo
   fi
 }
 
-# Fail2ban lives in EPEL on RHEL-family; Ubuntu ships it in universe/main.
+# Fail2ban lives in EPEL on RHEL-family; Ubuntu and Debian ship it in their own repos.
 install_fail2ban() {
   log "Installing fail2ban…"
   if [[ "$PKG_MGR" == "dnf" ]]; then
@@ -463,6 +484,12 @@ enable_fail2ban() {
 [sshd]
 enabled = true
 EOF
+    # Debian logs SSH to the journal only (no /var/log/auth.log without rsyslog).
+    if [[ "${OS_ID:-}" == "debian" ]]; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y python3-systemd \
+        || warn "Could not install python3-systemd (fail2ban may not start)"
+      echo 'backend = systemd' >>/etc/fail2ban/jail.d/sshd.local
+    fi
   fi
   systemctl enable --now fail2ban 2>/dev/null || systemctl restart fail2ban 2>/dev/null || warn "fail2ban enable failed (check logs)"
   if systemctl is-active --quiet fail2ban 2>/dev/null; then
@@ -659,9 +686,9 @@ install_docker() {
     dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   else
     install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    curl -fsSL https://download.docker.com/linux/${OS_ID}/gpg -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${OS_ID} $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
       > /etc/apt/sources.list.d/docker.list
     apt-get update -y
     DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
@@ -1498,6 +1525,20 @@ PY
         log "SELinux enforcing — recreating Traefik with label=disable for Docker socket access"
         docker compose --profile web up -d --force-recreate traefik >/dev/null 2>&1 || true
       fi
+    fi
+
+  # The server's own DNS zone must exist before Let's Encrypt looks the name up.
+  # Traefik asked at startup and does not retry by itself, so restart it.
+  if [[ "$FEATURE_DNS" == "1" ]]; then
+    (
+      cd "${INSTALL_ROOT}/panel"
+      export PYTHONPATH="${INSTALL_ROOT}/panel${PYTHONPATH:+:$PYTHONPATH}"
+      bootstrap_dns_zone
+    )
+    if [[ "$FEATURE_WEB" == "1" ]]; then
+      docker compose --profile web restart traefik >/dev/null || warn "Could not restart Traefik"
+    fi
+  fi
 
   # Welcome site: seed after the network and containers exist (deploy needs both)
   if [[ "$FEATURE_WEB" == "1" ]]; then
@@ -1518,7 +1559,6 @@ except Exception as exc:
 PYEND
     ) || warn "welcome site seeding failed"
   fi
-    fi
   fi
   secure_accounts
   bootstrap_mail_account
@@ -1526,12 +1566,11 @@ PYEND
   check_mail_upgrade "$mail_image_before"
   sync_webmail_routes
   bootstrap_webmail_sso
-  # PYTHONPATH for bootstrap_dns_zone
+  # Mail records need the mailbox and DKIM key created above
   if [[ "$FEATURE_DNS" == "1" ]]; then
     (
       cd "${INSTALL_ROOT}/panel"
       export PYTHONPATH="${INSTALL_ROOT}/panel${PYTHONPATH:+:$PYTHONPATH}"
-      bootstrap_dns_zone
       bootstrap_mail_security
     )
   fi
@@ -1673,6 +1712,7 @@ main() {
   write_traefik_panel_route
   open_firewall_ports
   enable_fail2ban
+  free_dns_port
   start_stack
   close_panel_http
   clear_resume

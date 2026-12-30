@@ -54,6 +54,7 @@ from .services import (
     updates,
     users,
     virtualmin_import,
+    virtualmin_remote,
     webmail_sso,
     wp_actions,
 )
@@ -1390,6 +1391,7 @@ def _admin_mail_ctx(
         guidance=mail.dns_guidance(selected_domain) if selected_domain else None,
         dkim_enabled=bool((mail.mail_config_dir() / "opendkim" / selected_domain).exists()) if selected_domain else False,
         mailboxes=mail.list_mailboxes_for_domains(domain_names),
+        aliases=mail.list_aliases(domain_names),
         error=error,
         ok=ok,
         dkim_result=dkim_result,
@@ -1517,6 +1519,33 @@ async def mail_delete_mailbox(request: Request, email: str = Form(...)):
     return templates.TemplateResponse(request, 
         "mail.html",
         _admin_mail_ctx(request, domain, error=error, ok=ok),
+    )
+
+
+@app.post("/mail/alias")
+async def mail_alias(
+    request: Request, alias: str = Form(...), target: str = Form(...), action: str = Form("add")
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    error = ok = None
+    alias = alias.strip().lower()
+    domain = alias.split("@", 1)[1] if "@" in alias else ""
+    try:
+        selected = selected_admin_user(request)
+        allowed = domains.domain_names_for_user(selected) if selected else [
+            item["domain"] for item in domains.list_domains()
+        ]
+        if domain not in allowed:
+            raise ValueError("Alias domain is outside the selected account scope")
+        change = mail.delete_alias if action == "delete" else mail.add_alias
+        await run_in_threadpool(change, alias, target)
+        ok = f"Alias {alias} {'removed' if action == 'delete' else 'added'}"
+    except Exception as e:  # noqa: BLE001
+        error = str(e)
+    return templates.TemplateResponse(
+        request, "mail.html", _admin_mail_ctx(request, domain, error=error, ok=ok)
     )
 
 
@@ -1736,21 +1765,18 @@ async def import_page(request: Request, job: str = ""):
             request,
             archives=virtualmin_import.list_archives(),
             folder=str(virtualmin_import.imports_dir()),
+            public_key=await run_in_threadpool(virtualmin_remote.public_key),
+            server=virtualmin_remote.server(),
             job=current,
             error=request.session.pop("import_error", None),
         ),
     )
 
 
-@app.post("/import")
-async def import_start(
-    request: Request, archive: str = Form(...), password: str = Form(...)
-):
-    gate = require_admin(request)
-    if isinstance(gate, RedirectResponse):
-        return gate
+def _start_import(
+    request: Request, name: str, fetch, password: str, **options: Any
+) -> RedirectResponse:
     try:
-        path = virtualmin_import.archive_path(archive)
         if len(password) < 10:
             raise ValueError("The password needs at least 10 characters")
         if deploy_jobs.latest_active("virtualmin_import"):
@@ -1758,16 +1784,98 @@ async def import_start(
     except ValueError as exc:
         request.session["import_error"] = str(exc)
         return RedirectResponse("/import", status_code=303)
-    job = deploy_jobs.create_job("virtualmin_import", {"archive": path.name})
+    job = deploy_jobs.create_job("virtualmin_import", {"archive": name})
 
     def work(progress: deploy_jobs.ProgressFn) -> dict[str, Any]:
-        result = virtualmin_import.run_import(path, password=password, progress=progress)
+        path = fetch(progress)
+        result = virtualmin_import.run_import(
+            path, password=password, progress=progress, **options
+        )
         # The password is not kept in the job file.
         result.pop("panel_password", None)
         return result
 
     deploy_jobs.run_in_background(job["id"], work)
     return RedirectResponse(f"/import?job={job['id']}", status_code=303)
+
+
+@app.post("/import")
+async def import_start(
+    request: Request, archive: str = Form(...), password: str = Form(...),
+    copy_dns: str = Form(""), old_ip: str = Form(""),
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        path = virtualmin_import.archive_path(archive)
+    except ValueError as exc:
+        request.session["import_error"] = str(exc)
+        return RedirectResponse("/import", status_code=303)
+    return _start_import(
+        request, path.name, lambda _progress: path, password,
+        copy_dns=copy_dns == "on", old_ip=old_ip,
+    )
+
+
+@app.post("/import/connect")
+async def import_connect(request: Request, host: str = Form(...), port: int = Form(22)):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    try:
+        await run_in_threadpool(virtualmin_remote.connect, host, port)
+    except (ValueError, OSError) as exc:
+        request.session["import_error"] = str(exc)
+    return RedirectResponse("/import", status_code=303)
+
+
+@app.post("/import/disconnect")
+async def import_disconnect(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    virtualmin_remote.disconnect()
+    return RedirectResponse("/import", status_code=303)
+
+
+@app.post("/import/remote")
+async def import_remote(
+    request: Request, domain: str = Form(...), password: str = Form(...),
+    copy_dns: str = Form(""), old_ip: str = Form(""),
+):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    host = str(virtualmin_remote.server().get("host") or "")
+
+    def fetch(progress: deploy_jobs.ProgressFn) -> Path:
+        progress(f"Backing up {domain} on the old server…", 2)
+        return virtualmin_remote.fetch(domain)
+
+    # A server reached by IP address tells us which address to replace.
+    return _start_import(
+        request, domain, fetch, password, copy_dns=copy_dns == "on",
+        old_ip=old_ip or host,
+    )
+
+
+@app.post("/import/upload")
+async def import_upload(request: Request, name: str, offset: int = 0, last: int = 0):
+    """Raw file pieces; the CSRF token travels in a header, so nothing is buffered twice."""
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > virtualmin_remote.MAX_CHUNK:
+            return JSONResponse({"error": "Upload piece is too large"}, status_code=413)
+    try:
+        await run_in_threadpool(virtualmin_remote.save_chunk, name, offset, bytes(data), bool(last))
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True})
 
 
 @app.get("/settings", response_class=HTMLResponse)

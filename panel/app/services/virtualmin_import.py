@@ -1,8 +1,8 @@
 """Import a Virtualmin per-domain backup (``<domain>.tar.gz``).
 
-Brought over: website files, MariaDB databases, mailboxes (with their passwords)
-and their mail. Not brought over: DNS records, certificates, cron jobs, mail
-aliases and PHP settings. The report lists what needs attention.
+Brought over: website files, MariaDB databases, mailboxes (with their passwords),
+their mail and mail aliases, and optionally DNS records. Not brought over:
+certificates, cron jobs and PHP settings. The report lists what needs attention.
 
 The archive is untrusted input: nothing is extracted by name, links are skipped,
 and every file is written through ``safefs``.
@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from ..config import get_settings, load_features
 from . import safefs
+from . import virtualmin_extras as extras
 
 ARCHIVE_SUFFIX = ".tar.gz"
 _CHUNK = 1024 * 1024
@@ -70,8 +71,17 @@ def parse_mail_users(text: str, domain: str) -> list[dict[str, str]]:
         address = parts[7].strip().lower()
         if not address.endswith(f"@{domain}"):
             continue
-        users.append({"address": address, "hash": parts[1], "home": parts[5]})
+        users.append({"address": address, "hash": parts[1], "home": parts[5], "name": parts[0]})
     return users
+
+
+def maildir_prefix(home: str) -> tuple[str, ...]:
+    """Where a mailbox's mail is inside the backup.
+
+    Extra users live in ``…/homes/<name>``; the domain owner is the home itself.
+    """
+    _, extra, name = home.rpartition("/homes/")
+    return ("homes", *PurePosixPath(name).parts, "Maildir") if extra else ("Maildir",)
 
 
 def safe_relative(name: str) -> PurePosixPath | None:
@@ -140,7 +150,11 @@ def inspect(archive: Path) -> dict[str, Any]:
         "postgres": postgres,
         "db_user": settings.get("mysql_user") or settings.get("user") or "",
         "mailboxes": [u["address"] for u in mail_users],
-        "aliases": [ln.split(":")[0].strip() for ln in read("mail_aliases").splitlines() if ":" in ln],
+        "aliases": extras.parse_aliases(read("mail_aliases"), mail_users),
+        "old_ips": sorted(extras.clean_ips(
+            [settings.get(k) or "" for k in ("ip", "ip6", "dns_ip")]
+        )),
+        "_dns": read("dns") or read("dns_records"),
         "_mail_users": mail_users,
     }
 
@@ -308,19 +322,14 @@ def _import_mailboxes(
 ) -> None:
     from . import mail
 
-    old_home = next((u["home"] for u in info["_mail_users"] if "/homes/" not in u["home"]), "")
     for user in info["_mail_users"]:
         address = user["address"]
         progress(f"Mailbox {address}", 80)
         try:
             maildir = mail.add_mailbox(address, secrets.token_urlsafe(24), username=username)
-            if old_home and user["home"].startswith(f"{old_home}/"):
-                prefix = (*PurePosixPath(user["home"][len(old_home) + 1:]).parts, "Maildir")
-            else:
-                prefix = ("Maildir",)
             count = 0
             if maildir is not None:
-                count = _copy_tree(tar, _members_under(tar, *prefix), maildir)
+                count = _copy_tree(tar, _members_under(tar, *maildir_prefix(user["home"])), maildir)
             kept = _set_mail_hash(address, user["hash"])
             report.append(
                 f"Mailbox {address}: {count} mail files, "
@@ -339,6 +348,8 @@ def run_import(
     password: str = "",
     plan_id: str | None = None,
     progress: Callable[..., None] | None = None,
+    copy_dns: bool = False,
+    old_ip: str = "",
 ) -> dict[str, Any]:
     from . import databases, domains, plans, site_backups, sites, users
     from .stacks import default_version, get_stack, stack_versions
@@ -455,9 +466,25 @@ def run_import(
             except Exception as exc:  # noqa: BLE001
                 report.append(f"Route warning: {exc}")
 
+    if first_db:  # listed under the site, so not a second time on its own
+        db_id = f"{first_db['engine']}__{first_db['db_name']}"
+        (databases._registry_dir() / f"{db_id}.json").unlink(missing_ok=True)
+
+    old_ips = set(info["old_ips"]) | extras.clean_ips([old_ip])
     if info["aliases"]:
-        report.append(f"ACTION: recreate mail aliases if you need them: {', '.join(info['aliases'][:10])}")
-    report.append("ACTION: cron jobs and custom DNS records are not imported")
+        if features.get("mail"):
+            say("Adding mail aliases…", 88)
+            extras.import_aliases(info["aliases"], domain, info["mailboxes"], report)
+        else:
+            report.append("ACTION: mail is not installed, so mail aliases were skipped")
+    if not copy_dns:
+        report.append("DNS records were not copied")
+    elif info["_dns"]:
+        say("Copying DNS records…", 92)
+        extras.import_dns(info["_dns"], domain, old_ips, report)
+    else:
+        report.append("No DNS records in this backup")
+    report.append("ACTION: cron jobs are not imported")
     report.append("ACTION: point DNS at this server, then renew the certificate from the site page")
     say("Import finished", 100)
     return {

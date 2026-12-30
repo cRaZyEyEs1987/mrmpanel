@@ -1,22 +1,36 @@
 # Importing from Virtualmin
 
-1. In Virtualmin, back up the domain with all features, one file per server.
-2. Copy `<domain>.tar.gz` into `/var/lib/mrmpanel/imports` on the mrmpanel server.
-3. Open **Import** in the panel, enter a password for the new user and press
-   **Import**. Or from the command line:
+## From the panel
 
-       sudo /opt/mrmpanel/panel/.venv/bin/python \
-         /opt/mrmpanel/scripts/import-virtualmin.py FILE --check
+**Connect to the old server.** Open **Import**, add the key shown there to
+`/root/.ssh/authorized_keys` on the Virtualmin server, enter its address and
+press **Connect**. Pick a domain, enter a password for the new user and press
+**Move here**. The key gives this panel root access to the old server, so remove
+it when you have finished.
 
-   Drop `--check` to import.
+**Or upload a backup.** In Virtualmin, back up the domain with all features, one
+file per server, then upload the `.tar.gz` on the **Import** page and press
+**Import**.
+
+## From the command line
+
+    sudo /opt/mrmpanel/panel/.venv/bin/python \
+      /opt/mrmpanel/scripts/import-virtualmin.py FILE --check
+
+Drop `--check` to import, and add `--dns` to copy DNS records.
 
 **Brought over:** `public_html`, MariaDB databases, mailboxes (with their
-passwords) and their mail. `wp-config.php` and `.env` are pointed at the new
-database. For other apps the report says which file to edit.
+passwords), their mail and mail aliases. `wp-config.php` and `.env` are pointed
+at the new database. For other apps the report says which file to edit.
 
-**Not brought over:** DNS records, certificates, cron jobs, mail aliases, PHP
-settings, PostgreSQL databases, and files outside `public_html`. Sub-servers are
-separate backup files; import each one.
+**DNS records (optional):** records are copied into the panel's DNS with the old
+server's IP address changed to the new one. DKIM keys are not copied, as the new
+server signs with its own. If the panel does not run your DNS, the report lists
+the records to add at your provider.
+
+**Not brought over:** certificates, cron jobs, PHP settings, PostgreSQL
+databases, and files outside `public_html`. Sub-servers are separate backup
+files; upload each one.
 
 **Which site type you get**
 

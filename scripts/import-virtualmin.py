@@ -24,6 +24,8 @@ def main() -> None:
     ap.add_argument("archive", type=Path)
     ap.add_argument("--check", action="store_true", help="only show what is in the backup")
     ap.add_argument("--user", default="", help="add to this hosting user instead of a new one")
+    ap.add_argument("--dns", action="store_true", help="copy DNS records, changing the old address")
+    ap.add_argument("--old-ip", default="", help="another address of the old server to replace")
     args = ap.parse_args()
     if args.check:
         info = virtualmin_import.public_report(virtualmin_import.inspect(args.archive))
@@ -33,6 +35,7 @@ def main() -> None:
         sys.exit("Run as root")
     result = virtualmin_import.run_import(
         args.archive, username=args.user,
+        copy_dns=args.dns, old_ip=args.old_ip,
         progress=lambda msg, pct=None: print(f"  {msg}", flush=True),
     )
     print(f"\n{result['domain']} imported for user {result['username']} ({result['stack']})")

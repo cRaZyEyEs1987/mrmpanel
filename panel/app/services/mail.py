@@ -405,6 +405,44 @@ def prepare_user_maildir(username: str, email: str) -> Path:
     return maildir
 
 
+def list_aliases(domains: list[str]) -> list[dict[str, str]]:
+    path = get_settings().data_dir / "mail" / "config" / "postfix-virtual.cf"
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        alias, _, targets = line.strip().partition(" ")
+        if email_domain_allowed(alias, domains):
+            out.extend(
+                {"alias": alias, "target": t.strip()} for t in targets.split(",") if t.strip()
+            )
+    return sorted(out, key=lambda a: (a["alias"], a["target"]))
+
+
+def _alias_command(action: str, alias: str, target: str, username: str | None) -> None:
+    if not load_features().get("mail"):
+        raise RuntimeError("Mail not installed")
+    alias, target = _require_address(alias), _require_address(target)
+    if username:
+        _require_owner(alias, username)
+    result = subprocess.run(
+        ["docker", "exec", _mail_container(), "setup", "alias", action, alias, target],
+        capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("The mail server did not accept the alias")
+
+
+def add_alias(alias: str, target: str, *, username: str | None = None) -> None:
+    _alias_command("add", alias, target, username)
+
+
+def delete_alias(alias: str, target: str, *, username: str | None = None) -> None:
+    _alias_command("del", alias, target, username)
+
+
 def add_mailbox(email: str, password: str, username: str | None = None) -> Path | None:
     if not load_features().get("mail"):
         raise RuntimeError("Mail not installed")

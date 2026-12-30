@@ -31,6 +31,13 @@ if [[ -d "$COMPOSE_DIR" ]]; then
   docker compose --profile web --profile mail --profile mariadb --profile postgres down -v || true
 fi
 
+# Give Ubuntu its local DNS stub back, now that port 53 is free.
+if [[ -f /etc/systemd/resolved.conf.d/mrmpanel.conf ]]; then
+  rm -f /etc/systemd/resolved.conf.d/mrmpanel.conf
+  ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+  systemctl restart systemd-resolved || true
+fi
+
 # Stop site containers labeled by mrmpanel
 docker ps -aq --filter "label=mrmpanel.site" | xargs -r docker rm -f || true
 

@@ -836,3 +836,6 @@ button.btn-danger,
 .dest-grid label { flex: 1 1 10rem; font-size: 0.85rem; }
 .dest-grid label input { width: 100%; box-sizing: border-box; margin-top: 0.25rem; }
 .backup-submit { margin-top: 0.25rem; }
+
+label.check { display: inline-flex; flex-direction: row; align-items: center; gap: 0.4rem; margin: 0 0.6rem; }
+label.check input[type="checkbox"] { width: auto; margin: 0; }
