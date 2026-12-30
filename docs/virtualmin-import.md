@@ -2,9 +2,11 @@
 
 ## From the panel
 
-**Connect to the old server.** Open **Import**, add the key shown there to
-`/root/.ssh/authorized_keys` on the Virtualmin server, enter its address and
-press **Connect**. Pick a domain, enter a password for the new user and press
+**Connect to the old server.** Open **Import** and press **Copy command**. On
+the Virtualmin server click the **Webmin** tab, then **Tools → Terminal** (the
+prompt must start with `root@`; the Terminal under the Virtualmin tab signs in as
+the website's user and will not work). Paste the command and press Enter. Back in
+mrmpanel, enter the old server's address and press **Connect**. Pick a domain, enter a password for the new user and press
 **Move here**. The key gives this panel root access to the old server, so remove
 it when you have finished.
 

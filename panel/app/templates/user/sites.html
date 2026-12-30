@@ -98,6 +98,9 @@
       <td>{{ s.stack }}{% if site_version(s) %} · {{ site_version(s) }}{% endif %}{% if s.app_version %} · {{ s.app_version }}{% endif %}</td>
       <td>{% if s.db %}{{ s.db.engine }}{% else %}—{% endif %}</td>
       <td class="row-actions">
+        {% if s.stack and s.stack.startswith("wordpress") %}
+        <a class="button" href="http://{{ s.domain }}/wp-admin/" target="_blank" rel="noopener">WP Admin</a>
+        {% endif %}
         <a href="/u/sites/{{ s.id }}/files">Files</a>
         <a href="/u/sites/{{ s.id }}/settings">Settings</a>
         <form method="post" action="/u/sites/{{ s.id }}/delete"

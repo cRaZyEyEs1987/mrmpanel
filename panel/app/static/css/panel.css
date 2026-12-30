@@ -118,6 +118,7 @@ code, .code, pre { font-family: var(--mono); font-size: 0.85rem; }
   align-items: center;
 }
 .row-actions form { margin: 0; }
+.row-actions button, .row-actions a.button { white-space: nowrap; }
 .sidebar nav a {
   color: var(--muted);
   padding: 0.55rem 0.75rem;

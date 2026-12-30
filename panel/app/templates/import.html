@@ -30,8 +30,12 @@
 
 <section class="card-form">
   <h2>Connect to your Virtualmin server</h2>
-  <p class="muted">On the old server, as root, add this key to <code>/root/.ssh/authorized_keys</code>. It gives this panel root access there, so remove it when you have finished moving.</p>
-  <pre class="code" style="white-space:pre-wrap;word-break:break-all">{{ public_key }}</pre>
+  <p><strong>Step 1.</strong> Open a terminal on your <strong>old</strong> Virtualmin server as root. In Virtualmin, click the <strong>Webmin</strong> tab, then <strong>Tools → Terminal</strong> (the prompt must start with <code>root@</code>), or use SSH from your computer.</p>
+  <p><strong>Step 2.</strong> Copy this command, paste it into that terminal and press Enter.</p>
+  <pre class="code" id="key-command" style="white-space:pre-wrap;word-break:break-all">mkdir -p -m 700 /root/.ssh && echo '{{ public_key }}' &gt;&gt; /root/.ssh/authorized_keys</pre>
+  <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('key-command').textContent); this.textContent='Copied';">Copy command</button>
+  <p><strong>Step 3.</strong> Enter the old server's address and press Connect.</p>
+  <p class="muted tiny">The key gives this panel root access to the old server. When you have finished moving, remove it by running this there: <code>sed -i '/mrmpanel-import$/d' /root/.ssh/authorized_keys</code></p>
   <form method="post" action="/import/connect" class="inline">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="text" name="host" required placeholder="Old server IP or hostname" value="{{ server.host or '' }}">
