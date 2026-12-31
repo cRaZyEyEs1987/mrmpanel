@@ -231,26 +231,40 @@ def _wordpress_ensure_proxy_https(cfg: Path) -> None:
     safefs.write_text(cfg, text)
 
 
-def domain_points_here(domain: str) -> bool:
-    """True when public DNS for domain already resolves to this server's IP.
-
-    Let's Encrypt validates over HTTP against the public name, so asking for a
-    certificate before DNS points here just fails and burns ACME rate limits.
-    """
-    server_ip = (load_features().get("public_ip") or "").strip()
-    if not server_ip or not domain or "." not in domain:
-        return False
+def _dig(*args: str) -> list[str]:
     try:
         proc = subprocess.run(
-            ["dig", "+short", "+time=2", "+tries=1", "A", domain],
+            ["dig", "+short", "+time=2", "+tries=1", *args],
             capture_output=True,
             text=True,
             timeout=8,
         )
     except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def domain_points_here(domain: str) -> bool:
+    """True when public DNS for domain already resolves to this server's IP.
+
+    Let's Encrypt validates over HTTP against the public name, so asking for a
+    certificate before DNS points here just fails and burns ACME rate limits.
+
+    A resolver can remember "no such name" for an hour after the record is
+    added, so when it says no, ask the zone's own name servers, as Let's
+    Encrypt does.
+    """
+    server_ip = (load_features().get("public_ip") or "").strip()
+    if not server_ip or not domain or "." not in domain:
         return False
-    ips = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
-    return server_ip in ips
+    if server_ip in _dig("A", domain):
+        return True
+    labels = domain.rstrip(".").split(".")
+    for start in range(len(labels) - 1):
+        servers = _dig("NS", ".".join(labels[start:]))
+        if servers:
+            return any(server_ip in _dig("+norecurse", "A", domain, f"@{ns}") for ns in servers[:2])
+    return False
 
 
 def _build_labels(
