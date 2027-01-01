@@ -1939,38 +1939,117 @@ async def settings_mail_security(
     )
 
 
-@app.post("/settings/dns", response_class=HTMLResponse)
-async def settings_dns_save(
-    request: Request,
-    ns1_hostname: str = Form(...),
-    ns2_hostname: str = Form(...),
-    ns1_ip: str = Form(...),
-    ns2_ip: str = Form(...),
-):
+def _nameservers_page(request: Request, **extra: Any):
+    from .services import dns as dns_svc
+    from .services import dns_cluster
+
+    features = load_features()
+    error = extra.pop("error", None)
+    pdns_ok = dns_svc.pdns_reachable()
+    rows = dns_svc.attach_nameserver_status(domains.list_domains()) if pdns_ok else []
+    servers = []
+    if pdns_ok:
+        servers = [dns_cluster.secondary_status(ip) for ip in dns_cluster.secondaries()]
+    host = features.get("hostname") or request.url.hostname
+    return templates.TemplateResponse(request, "nameservers.html", ctx(
+        request, error=error, pdns_ok=pdns_ok, domain_rows=rows, servers=servers,
+        setup_command=(
+            f"curl -fsSL https://{host}/secondary-dns.sh | sudo bash -s -- "
+            f"--primary {features.get('public_ip')}"
+        ),
+        **extra,
+    ))
+
+
+@app.get("/nameservers", response_class=HTMLResponse)
+async def nameservers_page(request: Request, ok: str = ""):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
-    from .services import dns as dns_svc
+    if not load_features().get("dns"):
+        return RedirectResponse("/", status_code=303)
+    messages = {
+        "added": "Secondary added. Run the command below on that server.",
+        "removed": "Secondary removed.",
+    }
+    return _nameservers_page(request, ok=messages.get(ok))
 
-    error = None
-    ok = None
+
+@app.get("/secondary-dns.sh")
+async def secondary_dns_script():
+    """The installer a second server downloads. It holds no secrets."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "secondary-dns.sh"
+    return PlainTextResponse(script.read_text())
+
+
+def _change_request(form: dict[str, str]) -> dict[str, Any]:
+    """Proposed settings from either the nameserver form or the server-move form."""
+    from .services import dns_cluster
+
+    if form.get("action") == "move":
+        return dns_cluster.move_server_features(form.get("new_ip", ""))
+    return dns_cluster.proposed_features(**{
+        k: form.get(k, "") for k in ("ns1_hostname", "ns2_hostname", "ns1_ip", "ns2_ip")
+    })
+
+
+@app.post("/nameservers/preview", response_class=HTMLResponse)
+async def nameservers_preview(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    from .services import dns_cluster
+
+    form = {k: str(v) for k, v in (await request.form()).items() if k != "csrf_token"}
     try:
-        dns_svc.update_ns_settings(
-            ns1_hostname=ns1_hostname,
-            ns2_hostname=ns2_hostname,
-            ns1_ip=ns1_ip,
-            ns2_ip=ns2_ip,
-        )
-        ok = "Nameserver settings saved and base zone updated."
+        new = _change_request(form)
+        changes = dns_cluster.plan_changes(load_features(), new)
+        silent = dns_cluster.unanswered_nameservers(new)
     except Exception as exc:  # noqa: BLE001
-        error = str(exc)
-    return templates.TemplateResponse(request, 
-        "settings.html",
-        _settings_ctx(request, error=error, ok=ok),
+        return _nameservers_page(request, error=str(exc))
+    return _nameservers_page(
+        request, preview={"form": form, "changes": changes, "silent": silent, "new": new}
     )
 
 
-@app.post("/settings/dns-debug", response_class=HTMLResponse)
+@app.post("/nameservers/apply", response_class=HTMLResponse)
+async def nameservers_apply(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    from .services import dns_cluster
+
+    form = {k: str(v) for k, v in (await request.form()).items() if k != "csrf_token"}
+    try:
+        new = _change_request(form)
+        if dns_cluster.unanswered_nameservers(new) and form.get("force") != "on":
+            raise ValueError("A nameserver IP does not answer yet. Tick the box to save anyway.")
+        count, backup = dns_cluster.apply_changes(new)
+    except Exception as exc:  # noqa: BLE001
+        return _nameservers_page(request, error=str(exc))
+    return _nameservers_page(
+        request, ok=f"Saved. {count} record set(s) updated. Backup of the old zones: {backup}"
+    )
+
+
+@app.post("/nameservers/secondary", response_class=HTMLResponse)
+async def nameservers_secondary(request: Request, ip: str = Form(""), remove: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    from .services import dns_cluster
+
+    try:
+        if remove:
+            dns_cluster.remove_secondary(remove)
+        else:
+            dns_cluster.add_secondary(ip)
+    except Exception as exc:  # noqa: BLE001
+        return _nameservers_page(request, error=str(exc))
+    return RedirectResponse(f"/nameservers?ok={'removed' if remove else 'added'}", status_code=303)
+
+
+@app.post("/nameservers/debug", response_class=HTMLResponse)
 async def settings_dns_debug(request: Request, domain: str = Form("")):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
@@ -1985,18 +2064,7 @@ async def settings_dns_debug(request: Request, domain: str = Form("")):
         dns_failed = any(c["critical"] and not c["pass"] for c in report.get("checks", []))
     except Exception as exc:  # noqa: BLE001
         error = str(exc)
-    return templates.TemplateResponse(request, 
-        "settings.html",
-        _settings_ctx(
-            request,
-            error=error,
-            dns_report=report,
-            dns_failed=dns_failed,
-        ),
-    )
-
-
-# ── Antivirus routes ───────────────────────────────────────────────────────
+    return _nameservers_page(request, error=error, dns_report=report, dns_failed=dns_failed)
 
 
 @app.get("/admin/antivirus", response_class=HTMLResponse)

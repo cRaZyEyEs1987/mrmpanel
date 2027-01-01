@@ -10,6 +10,9 @@
     Nameservers is a public DNS view vs Settings ns1/ns2.
     Mail shows MX/SPF/DKIM/DMARC from this server’s zone when hosted here (else public DNS).
   </p>
+  {% if is_admin and features.dns %}
+  <p><a href="/nameservers">Nameserver setup, secondary DNS and registrar steps →</a></p>
+  {% endif %}
 </header>
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
 {% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}

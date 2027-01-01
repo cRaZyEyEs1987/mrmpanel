@@ -21,6 +21,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 **Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
 **0.4.26 fixes an important security issue — upgrade anything older now** (see [Upgrades](#upgrades)).  
+**New in 0.4.30:** a Nameservers page that updates every domain when you change names or IPs, and [secondary DNS](docs/dns.md#secondary-dns-optional) on a second server with one command.  
 **New in 0.4.29:** DKIM keys are loaded into the mail server as soon as you enable them, and Enable HTTPS works on a brand-new name. **If you use mail, upgrade.**  
 **New in 0.4.28:** [move from Virtualmin](docs/virtualmin-import.md) over SSH or by upload, with mail aliases and DNS records; Debian 12–13 support; and a WP Admin button for WordPress sites.  
 **0.4.x highlights:** 2FA for hosting users; alerts for failed backups, certificates and full disks; version choices per stack; full backup system — scheduled backups with integrity verification, offsite SSH/FTP delivery, account-wide archives, and job history; cascade user deletion with ownership review; automatic DKIM/DMARC provisioning; redesigned DNS record editor; background-cached dashboard (5 s → 0.15 s page loads); brute-force login throttling; databases bound to localhost by default; zero known CVEs (pip-audit in CI)
@@ -137,7 +138,7 @@ release. To pin an exact release for a reproducible box, set
 - **Email security (users)** — per-domain SPF/DKIM/DMARC status and Enable missing
 - **DNS** — PowerDNS zones with Domains-page record editor (mail MX/SPF/DKIM/DMARC,
   NS/SOA, and ns1/ns2 glue locked), MX/SPF/DKIM/DMARC helpers, public NS pointing
-  check, Settings DNS debug for nameserver acceptance (any TLD; ZACR notes for `.za`)
+  check, Nameservers page with DNS debug for nameserver acceptance (any TLD; ZACR notes for `.za`)
 - **SSL** — Let's Encrypt via Traefik; dashboard warnings + activate button
 - **Operator ACL** — the sudo account that installed the panel can manage all
   `/home` files over SFTP without changing customer ownership
@@ -163,7 +164,8 @@ and re-run the installer/upgrade to bind `0.0.0.0` and open `3306`/`5432`.
 
 With DNS enabled, hostname `server.example.com` → nameservers
 `ns1.example.com` / `ns2.example.com` (same IP by default). Set glue at the
-registrar.
+registrar. A [secondary DNS server](docs/dns.md#secondary-dns-optional) can be added with
+one command.
 
 ## Docs
 

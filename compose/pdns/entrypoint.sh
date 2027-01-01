@@ -22,4 +22,5 @@ if [ ! -s "$DB" ]; then
   chmod 640 "$DB"
 fi
 
-exec /usr/bin/tini -- /usr/local/sbin/pdns_server-startup "$@"
+# primary=yes: tell secondary DNS servers when a zone changes.
+exec /usr/bin/tini -- /usr/local/sbin/pdns_server-startup --primary=yes "$@"

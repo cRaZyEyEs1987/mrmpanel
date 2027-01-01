@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from ..config import get_settings, load_features, save_features
+from ..config import get_settings, load_features
 
 PDNS_API = "http://127.0.0.1:8081/api/v1"
 IPV4_RE = re.compile(
@@ -43,6 +43,9 @@ def _api_key() -> str:
     if path.is_file():
         return path.read_text().strip()
     return ""
+
+
+HOSTNAME_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){2,}[a-z]{2,63}$")
 
 
 def dns_enabled(features: dict[str, Any] | None = None) -> bool:
@@ -261,6 +264,9 @@ def create_or_replace_zone(zone: str, rrsets: list[dict[str, Any]]) -> None:
             }
             r = c.post("/servers/localhost/zones", json=payload)
             r.raise_for_status()
+            from .dns_cluster import sync_new_zone
+
+            sync_new_zone(zone)
             return
         existing.raise_for_status()
         zone_data = existing.json()
@@ -508,7 +514,7 @@ def record_lock_info(
     if rtype in {"A", "AAAA"} and name in {ns1, ns2} and name:
         return {
             "locked": True,
-            "reason": "Nameserver glue — change via Settings → Nameservers",
+            "reason": "Nameserver glue — change on the Nameservers page",
         }
     if rtype == "MX":
         return {
@@ -803,41 +809,6 @@ def ensure_mx_record(
         zone,
         [_rrset(zone, "MX", [f"{int(priority)} {_fqdn(mail_hostname)}"])],
     )
-
-
-def update_ns_settings(
-    *,
-    ns1_hostname: str | None = None,
-    ns2_hostname: str | None = None,
-    ns1_ip: str | None = None,
-    ns2_ip: str | None = None,
-) -> dict[str, Any]:
-    """Persist NS settings and refresh the server base zone in PowerDNS."""
-    features = load_features()
-    if ns1_hostname is not None:
-        features["ns1_hostname"] = ns1_hostname.strip().rstrip(".").lower()
-    if ns2_hostname is not None:
-        features["ns2_hostname"] = ns2_hostname.strip().rstrip(".").lower()
-    if ns1_ip is not None:
-        if not IPV4_RE.match(ns1_ip.strip()):
-            raise ValueError(f"Invalid ns1 IP: {ns1_ip}")
-        features["ns1_ip"] = ns1_ip.strip()
-    if ns2_ip is not None:
-        if not IPV4_RE.match(ns2_ip.strip()):
-            raise ValueError(f"Invalid ns2 IP: {ns2_ip}")
-        features["ns2_ip"] = ns2_ip.strip()
-
-    # Keep base domain aligned with ns1 hostname when possible
-    ns1 = features.get("ns1_hostname") or ""
-    if ns1 and "." in ns1:
-        base = parent_domain(ns1)
-        if base and not is_public_suffix(base):
-            features["ns_base_domain"] = base
-
-    save_features(features)
-    if dns_enabled(features):
-        ensure_server_zone(features)
-    return features
 
 
 def pdns_reachable() -> bool:

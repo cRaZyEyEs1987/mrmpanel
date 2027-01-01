@@ -41,6 +41,40 @@ Same IP for ns1 and ns2 is OK on one server. A second IP for ns2 only works if t
 
 Until the base domain’s NS+glue are published in the `.co.za` zone, `ns1.example.co.za` will not resolve publicly — so other `.co.za` domains cannot use those nameservers yet.
 
+## The Nameservers page
+
+**Nameservers** (admin menu) holds the ns1/ns2 names and IPs, the registrar
+steps with a status for each domain, secondary DNS and the DNS debug check.
+
+Changing a name or IP shows a preview first, then updates every domain on the
+server. Only values that match the old setting change, the zones are backed up
+to `/var/lib/mrmpanel/dns-backups/`, and old nameserver names keep resolving.
+The panel cannot change your registrar: update the glue and each domain's
+nameservers there.
+
+If the server's public IP changes, use **This server's IP changed?** on the
+same page. Also update reverse DNS at your hosting provider.
+
+## Secondary DNS (optional)
+
+A second server that copies every domain, so DNS keeps answering if the main
+server is down. It needs its own public IP, port 53 open (UDP and TCP) and no
+other DNS service (BIND, dnsmasq). It does not need mrmpanel.
+
+1. On the panel, open **Nameservers → Secondary DNS** and add the second
+   server's IP. Only listed addresses can copy your zones.
+2. On the second server, run the command the page shows:
+
+   ```bash
+   curl -fsSL https://PANEL-HOSTNAME/secondary-dns.sh | sudo bash -s -- --primary MAIN-SERVER-IP
+   ```
+
+3. Wait for the page to show ✅ (a minute or two), then put that IP in
+   **NS2 IP** and register it for ns2 at your registrar.
+
+New domains, edits and deletions follow automatically. To remove it, press
+**Remove** on the page and run the script on the second server with `--remove`.
+
 ## Debug nameserver acceptance
 
 On the server (after install/upgrade that includes this script):
@@ -61,7 +95,7 @@ and a **public resolver** view (may lag).
 
 Every site deployed on this server gets a PowerDNS zone whose **NS** records point at the panel ns1/ns2 (not at the customer domain). At each customer’s registrar, set nameservers to the same ns1/ns2 hostnames.
 
-The **Domains** page (admin and hosting user) shows a **Nameservers** column: a public resolver check against Settings ns1/ns2 (`pointed` / `partial` / `other NS` / `not pointed`). Hover the badge for detail. It can lag briefly after a registrar change; use Settings → DNS debug for the full checklist.
+The **Domains** page (admin and hosting user) shows a **Nameservers** column: a public resolver check against Settings ns1/ns2 (`pointed` / `partial` / `other NS` / `not pointed`). Hover the badge for detail. It can lag briefly after a registrar change; use Nameservers → DNS debug for the full checklist.
 
 When mail is enabled, the same table shows **Mail** badges for MX / SPF / DKIM / DMARC (authoritative zone when hosted here, otherwise public DNS). Hosting users can fix gaps from their dashboard (“Enable missing”); admins also have the full table under Settings.
 

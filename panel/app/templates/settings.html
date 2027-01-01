@@ -112,76 +112,8 @@
 {% if features.dns %}
 <section class="card-form" style="margin-top:1.5rem">
   <h2>Nameservers</h2>
-  <p class="muted">
-    At your domain registrar (e.g. zadomain), create <strong>glue / child nameserver</strong>
-    records for these NS names, then set the domain’s nameservers to
-    <code>{{ features.ns1_hostname }}</code> and
-    <code>{{ features.ns2_hostname }}</code>.
-    Glue alone is not enough — the domain must also use those nameservers.
-  </p>
-  <p class="muted">
-    Same IP for ns1 and ns2 is fine on a single server. Do not point ns2 at a second IP
-    unless that IP also serves this zone.
-  </p>
-  <form method="post" action="/settings/dns" class="grid-form">
-    <label>NS1 hostname
-      <input type="text" name="ns1_hostname" value="{{ features.ns1_hostname or '' }}" required>
-    </label>
-    <label>NS1 IP
-      <input type="text" name="ns1_ip" value="{{ features.ns1_ip or features.public_ip or '' }}" required>
-    </label>
-    <label>NS2 hostname
-      <input type="text" name="ns2_hostname" value="{{ features.ns2_hostname or '' }}" required>
-    </label>
-    <label>NS2 IP
-      <input type="text" name="ns2_ip" value="{{ features.ns2_ip or features.public_ip or '' }}" required>
-    </label>
-    <button type="submit">Save nameservers</button>
-  </form>
-  {% if pdns_ok is defined and not pdns_ok %}
-  <p class="alert error">PowerDNS API is not reachable on 127.0.0.1:8081 — check the <code>mrmpanel-pdns</code> container.</p>
-  {% endif %}
-
-  <h2 style="margin-top:1.5rem">DNS debug (nameserver acceptance)</h2>
-  <p class="muted">
-    Checks that this server answers authoritatively for the zone (SOA/NS/glue),
-    then compares with the <strong>parent registry zone</strong> (e.g. <code>com</code>,
-    <code>co.za</code>) and a public resolver. Use when a nameserver move is stuck.
-  </p>
-  <form method="post" action="/settings/dns-debug" class="grid-form">
-    <label>Domain to test
-      <input type="text" name="domain" value="{{ (dns_report.domain if dns_report else features.ns_base_domain) or '' }}" placeholder="example.com">
-    </label>
-    <button type="submit">Run DNS debug</button>
-  </form>
-
-  {% if dns_report %}
-  <p class="{% if dns_failed %}alert error{% else %}alert ok{% endif %}">
-    {{ dns_report.summary }}
-  </p>
-  <table class="data">
-    <thead>
-      <tr><th>Check</th><th>Result</th><th>Detail</th></tr>
-    </thead>
-    <tbody>
-      {% for c in dns_report.checks %}
-      <tr>
-        <td><code>{{ c.name }}</code>{% if c.critical %} *{% endif %}</td>
-        <td>{% if c.pass %}PASS{% else %}FAIL{% endif %}</td>
-        <td class="muted">{{ c.detail }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% if dns_report.next_steps %}
-  <ol>
-    {% for step in dns_report.next_steps %}
-    <li>{{ step }}</li>
-    {% endfor %}
-  </ol>
-  {% endif %}
-  <p class="muted">* critical for registry acceptance</p>
-  {% endif %}
+  <p class="muted">Nameserver names, secondary DNS and DNS checks have their own page.</p>
+  <p><a class="button" href="/nameservers">Open Nameservers</a></p>
 </section>
 {% endif %}
 

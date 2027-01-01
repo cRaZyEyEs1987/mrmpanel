@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04, Debian 12–13)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.29"
+MRMPANEL_VERSION="0.4.30"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -809,6 +809,14 @@ old = json.loads(os.environ["PREVIOUS_FEATURES"])
 for key in ("installed_at", "acme_email", "operator_user"):
     if old.get(key) and (key == "installed_at" or not new.get(key)):
         new[key] = old[key]
+# Nameservers changed on the panel's Nameservers page stay as set. An IP that
+# was simply this server's own follows it if the server has moved.
+for key in ("ns_base_domain", "ns1_hostname", "ns2_hostname"):
+    if old.get(key):
+        new[key] = old[key]
+for key in ("ns1_ip", "ns2_ip"):
+    if old.get(key) and old[key] != old.get("public_ip"):
+        new[key] = old[key]
 json.dump({**old, **new}, open(path, "w"), indent=2)
 PY
   fi
@@ -1526,6 +1534,11 @@ PY
         docker compose --profile web up -d --force-recreate traefik >/dev/null 2>&1 || true
       fi
     fi
+
+  # Restart so PowerDNS picks up changes to its start script.
+  if [[ "$FEATURE_DNS" == "1" ]]; then
+    docker compose --profile dns restart pdns >/dev/null || warn "Could not restart PowerDNS"
+  fi
 
   # DKIM keys made since the mail container was created are not loaded yet.
   if [[ "$FEATURE_MAIL" == "1" ]]; then

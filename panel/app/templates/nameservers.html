@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Nameservers — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Nameservers</h1>
+  <p class="muted">The names and servers that answer DNS for every domain on this panel.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+{% if not pdns_ok %}
+<p class="alert error">PowerDNS is not reachable — check the <code>mrmpanel-pdns</code> container.</p>
+{% endif %}
+
+{% if preview %}
+<section class="card-form">
+  <h2>Check these changes</h2>
+  {% if preview.changes %}
+  <table class="data">
+    <thead><tr><th>Record</th><th>Type</th><th>Now</th><th>Will be</th></tr></thead>
+    <tbody>
+    {% for c in preview.changes %}
+      <tr><td>{{ c.name }}</td><td>{{ c.type }}</td>
+        <td class="muted">{{ c.old|join(', ') }}</td><td>{{ c.new|join(', ') }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Only values that match the old setting change. Records you added by hand with other values stay as they are. The old zones are backed up first.</p>
+  {% else %}
+  <p class="muted">No existing records need rewriting.</p>
+  {% endif %}
+  <form method="post" action="/nameservers/apply">
+    {% for k, v in preview.form.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    {% if preview.silent %}
+    <p class="alert error">{{ preview.silent|join(', ') }} does not answer for your zone. DNS sent there will fail. Set it up as a secondary first.</p>
+    <label><input type="checkbox" name="force" value="on"> Save anyway</label>
+    {% endif %}
+    <p><button type="submit">Apply to all domains</button> <a class="button" href="/nameservers">Cancel</a></p>
+  </form>
+</section>
+{% endif %}
+
+<section class="card-form">
+  <h2>1. Names and IP addresses</h2>
+  <p class="muted">Using this server's IP for both is fine to start with. You can point ns2 at a secondary later.</p>
+  <form method="post" action="/nameservers/preview" class="grid-form">
+    <label>NS1 name <input type="text" name="ns1_hostname" value="{{ features.ns1_hostname or '' }}" required></label>
+    <label>NS1 IP <input type="text" name="ns1_ip" value="{{ features.ns1_ip or features.public_ip or '' }}" required></label>
+    <label>NS2 name <input type="text" name="ns2_hostname" value="{{ features.ns2_hostname or '' }}" required></label>
+    <label>NS2 IP <input type="text" name="ns2_ip" value="{{ features.ns2_ip or features.public_ip or '' }}" required></label>
+    <button type="submit">Preview changes</button>
+  </form>
+</section>
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>2. At your domain registrar</h2>
+  <p class="muted">The panel cannot do these for you.</p>
+  <p><strong>For {{ features.ns_base_domain }}</strong>, register two nameservers (also called glue or child hosts):</p>
+  <table class="data">
+    <thead><tr><th>Name</th><th>IP address</th></tr></thead>
+    <tbody>
+      <tr><td><code>{{ features.ns1_hostname }}</code></td><td><code>{{ features.ns1_ip or features.public_ip }}</code></td></tr>
+      <tr><td><code>{{ features.ns2_hostname }}</code></td><td><code>{{ features.ns2_ip or features.public_ip }}</code></td></tr>
+    </tbody>
+  </table>
+  <p>Then set the nameservers of every domain below to those two names.</p>
+  <table class="data">
+    <thead><tr><th>Domain</th><th>Status</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for row in domain_rows %}
+      <tr><td>{{ row.domain }}</td><td>{% if row.ns.ok %}✅ {% else %}❌ {% endif %}{{ row.ns.label }}</td>
+        <td class="muted">{{ row.ns.detail }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">No domains yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>3. Secondary DNS (optional)</h2>
+  <p class="muted">A second server that keeps a copy of every domain, so DNS keeps answering if this server is down. It needs its own public IP, port 53 open (UDP and TCP) and no other DNS service.</p>
+  {% if servers %}
+  <table class="data">
+    <thead><tr><th>Server</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for s in servers %}
+      <tr><td><code>{{ s.ip }}</code></td>
+        <td>{% if s.total and s.in_step == s.total %}✅ all {{ s.total }} domains in step
+            {% else %}❌ {{ s.in_step }} of {{ s.total }} in step{% if s.behind %} — waiting: {{ s.behind|join(', ') }}{% endif %}{% endif %}</td>
+        <td><form method="post" action="/nameservers/secondary">
+          <input type="hidden" name="remove" value="{{ s.ip }}"><button type="submit" class="danger">Remove</button></form></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <form method="post" action="/nameservers/secondary" class="grid-form">
+    <label>Second server's IP <input type="text" name="ip" placeholder="203.0.113.20" required></label>
+    <button type="submit">Add secondary</button>
+  </form>
+  {% if servers %}
+  <p><strong>Run this on the second server</strong> (it installs only a small DNS server):</p>
+  <pre style="white-space:pre-wrap"><code>{{ setup_command }}</code></pre>
+  <p class="muted">Only the servers listed above are allowed to copy your DNS zones.</p>
+  <p class="muted">When it shows ✅, put its IP in “NS2 IP” above, and register that IP for ns2 at your registrar.</p>
+  {% endif %}
+</section>
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>This server's IP changed?</h2>
+  <p class="muted">Rewrites website records and mail SPF from {{ features.public_ip }} to the new address. Also update the glue at your registrar and reverse DNS at your hosting provider.</p>
+  <form method="post" action="/nameservers/preview" class="grid-form">
+    <input type="hidden" name="action" value="move">
+    <label>New server IP <input type="text" name="new_ip" required></label>
+    <button type="submit">Preview changes</button>
+  </form>
+</section>
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>DNS debug</h2>
+  <p class="muted">Checks this server answers for a zone, then compares with the registry and a public resolver.</p>
+  <form method="post" action="/nameservers/debug" class="grid-form">
+    <label>Domain to test
+      <input type="text" name="domain" value="{{ (dns_report.domain if dns_report else features.ns_base_domain) or '' }}">
+    </label>
+    <button type="submit">Run DNS debug</button>
+  </form>
+  {% if dns_report %}
+  <p class="{% if dns_failed %}alert error{% else %}alert ok{% endif %}">{{ dns_report.summary }}</p>
+  <table class="data">
+    <thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for c in dns_report.checks %}
+      <tr><td><code>{{ c.name }}</code></td><td>{% if c.pass %}PASS{% else %}FAIL{% endif %}</td><td class="muted">{{ c.detail }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}
