@@ -25,6 +25,8 @@ from .stacks import (
     validate_app_version,
 )
 from .users import (
+    WEB_GID,
+    WEB_UID,
     ensure_domain_dir,
     grant_operator_access,
     harden_home,
@@ -639,6 +641,8 @@ def deploy_site(
             wp_core_version=wp_core,
             php_version=chosen or default_version(stack) or "8.3",
         )
+        # WP-CLI runs as root; without this WordPress cannot upload or update.
+        safefs.chown_tree(domain_dir, WEB_UID, WEB_GID)
         meta["wp_admin_user"] = wp_user
         meta["wp_admin_email"] = wp_email
         if generated:
@@ -1451,7 +1455,10 @@ def set_env_vars(site_id: str, text: str) -> dict[str, Any]:
     stack = get_stack(site.get("stack") or "")
     if not stack:
         raise ValueError("Unknown stack")
-    domain_dir = ensure_domain_dir(site["username"], site["domain"])
+    # ensure_domain_dir re-owns the whole tree, so only use it to create a missing one.
+    domain_dir = Path(site["path"])
+    if not domain_dir.is_dir():
+        domain_dir = ensure_domain_dir(site["username"], site["domain"])
     container, cname, _image = _run_container(
         username=site["username"],
         domain=site["domain"],

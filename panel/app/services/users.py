@@ -413,6 +413,17 @@ def owner_ids(username: str) -> tuple[int, int] | None:
     return pw.pw_uid, pw.pw_gid
 
 
+# The official WordPress image runs Apache and PHP as www-data.
+WEB_UID = WEB_GID = 33
+
+
+def site_file_owner(stack_id: str, username: str) -> tuple[int, int] | None:
+    """Who a site's files must belong to so the application can write them."""
+    if stack_id == "wordpress":
+        return WEB_UID, WEB_GID
+    return owner_ids(username)
+
+
 # Folders whose contents Docker mounts or root reads back. The user keeps full
 # access to what is inside, but cannot rename or replace the folders.
 LOCKED_SUBDIRS = ("domains", "config", "backups")

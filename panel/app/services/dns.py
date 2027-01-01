@@ -140,6 +140,21 @@ def derive_ns_from_hostname(hostname: str) -> dict[str, str]:
     }
 
 
+def nameservers(features: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every (name, IP) the panel delegates to: ns1, ns2, then any extra ones."""
+    default_ip = features.get("public_ip") or ""
+    rows = [
+        (features.get("ns1_hostname"), features.get("ns1_ip")),
+        (features.get("ns2_hostname"), features.get("ns2_ip")),
+        *((x.get("host"), x.get("ip")) for x in features.get("extra_nameservers") or []),
+    ]
+    return [
+        (host.strip().rstrip(".").lower(), (ip or default_ip).strip())
+        for host, ip in rows
+        if (host or "").strip()
+    ]
+
+
 def _fqdn(name: str) -> str:
     name = name.strip().rstrip(".")
     return f"{name}." if name else "."
@@ -299,12 +314,14 @@ def ensure_server_zone(features: dict[str, Any] | None = None) -> None:
     if not base or not ns1_ip or not ns2_ip:
         raise RuntimeError("DNS base domain / NS IPs not configured in features.json")
 
+    extra = nameservers(features)[2:]
     soa = _soa_content(base, ns1)
     rrsets = [
         _rrset(base, "SOA", [soa]),
-        _rrset(base, "NS", [_fqdn(ns1), _fqdn(ns2)]),
+        _rrset(base, "NS", [_fqdn(h) for h in (ns1, ns2, *(h for h, _ip in extra))]),
         _rrset(ns1, "A", [ns1_ip]),
         _rrset(ns2, "A", [ns2_ip]),
+        *(_rrset(h, "A", [ip]) for h, ip in extra if h.endswith(f".{base}") and ip),
     ]
     # Apex A is required so the domain itself resolves after NS cutover (.co.za
     # registrars also often probe the zone beyond SOA/NS).
@@ -317,7 +334,7 @@ def ensure_server_zone(features: dict[str, Any] | None = None) -> None:
         and hostname != base
         and hostname != f"www.{base}"
         and hostname.endswith(f".{base}")
-        and hostname not in (ns1, ns2)
+        and hostname not in (ns1, ns2, *(h for h, _ip in extra))
     ):
         rrsets.append(_rrset(hostname, "A", [public_ip]))
     # The base domain is often a real hosted/mail domain too (e.g. mailboxes
@@ -361,7 +378,7 @@ def ensure_domain_zone(domain: str, features: dict[str, Any] | None = None) -> N
     soa = _soa_content(domain, ns1)
     rrsets = [
         _rrset(domain, "SOA", [soa]),
-        _rrset(domain, "NS", [_fqdn(ns1), _fqdn(ns2)]),
+        _rrset(domain, "NS", [_fqdn(h) for h in (ns1, ns2, *(h for h, _ip in nameservers(features)[2:]))]),
         _rrset(domain, "A", [public_ip]),
         _rrset(f"www.{domain}", "A", [public_ip]),
     ]
@@ -511,7 +528,8 @@ def record_lock_info(
             "locked": True,
             "reason": "Managed by the panel (zone infrastructure)",
         }
-    if rtype in {"A", "AAAA"} and name in {ns1, ns2} and name:
+    glue = {ns1, ns2, *(h for h, _ip in nameservers(features))}
+    if rtype in {"A", "AAAA"} and name in glue and name:
         return {
             "locked": True,
             "reason": "Nameserver glue — change on the Nameservers page",
@@ -906,7 +924,7 @@ def nameserver_pointing_status(domain: str) -> dict[str, Any]:
     domain = (domain or "").strip().rstrip(".").lower()
     ns1 = (features.get("ns1_hostname") or "").strip().rstrip(".").lower()
     ns2 = (features.get("ns2_hostname") or "").strip().rstrip(".").lower()
-    expected = {name for name in (ns1, ns2) if name}
+    expected = {name for name, _ip in nameservers(features)}
 
     if not domain:
         return {
@@ -942,7 +960,7 @@ def nameserver_pointing_status(domain: str) -> dict[str, Any]:
         )
     elif found:
         status, label, ok = "other", "other NS", False
-        detail = f"Public NS: {', '.join(found)} (want {ns1} / {ns2})"
+        detail = f"Public NS: {', '.join(found)} (want {' / '.join(sorted(expected))})"
     elif pub.get("error"):
         status, label, ok = "unknown", "unknown", False
         detail = str(pub.get("error") or "lookup failed")
@@ -950,7 +968,7 @@ def nameserver_pointing_status(domain: str) -> dict[str, Any]:
         status, label, ok = "none", "not pointed", False
         detail = (
             f"No public NS yet (status={pub.get('status') or '—'}). "
-            f"Want {ns1} / {ns2}"
+            f"Want {' / '.join(sorted(expected))}"
         )
 
     return {

@@ -16,6 +16,7 @@ from ..config import get_settings, load_features, save_features
 from . import dns
 
 CATALOG = "catalog.mrmpanel"
+MAX_NAMESERVERS = 8
 
 
 def secondaries() -> list[str]:
@@ -155,7 +156,12 @@ def _new_content(rtype: str, content: str, names: dict[str, str], ips: dict[str,
 def plan_changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     """Every record set that has to change, across all zones."""
     names, ips = _replacements(old, new)
-    if not names and not ips:
+    old_ns = [f"{h}." for h, _ip in dns.nameservers(old)]
+    new_ns = [f"{h}." for h, _ip in dns.nameservers(new)]
+    base = (new.get("ns_base_domain") or "").rstrip(".")
+    glue = {h: ip for h, ip in dns.nameservers(new) if base and ip and h.endswith(f".{base}")}
+    glue_changed = dns.nameservers(old) != dns.nameservers(new)
+    if not names and not ips and not glue_changed:
         return []
     changes = []
     with dns._client() as client:
@@ -164,14 +170,29 @@ def plan_changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any
                 continue
             data = client.get(f"/servers/localhost/zones/{zone}.")
             data.raise_for_status()
+            missing = dict(glue) if zone == base and glue_changed else {}
             for rrset in data.json().get("rrsets", []):
+                name, rtype = rrset["name"].rstrip("."), rrset["type"]
                 before = [r["content"] for r in rrset.get("records") or []]
-                after = list(dict.fromkeys(_new_content(rrset["type"], c, names, ips) for c in before))
+                lower = [c.lower() for c in before]
+                if rtype == "A" and name in missing:
+                    after = [missing.pop(name)]
+                elif rtype == "NS" and old_ns != new_ns and set(old_ns) <= set(lower):
+                    # The panel's own delegation: swap in the new set, keep any others.
+                    after = new_ns + [c for c in before if c.lower() not in {*old_ns, *new_ns}]
+                    if set(after) == set(before):
+                        continue
+                else:
+                    after = list(dict.fromkeys(_new_content(rtype, c, names, ips) for c in before))
                 if after != before:
                     changes.append({
-                        "zone": zone, "name": rrset["name"].rstrip("."), "type": rrset["type"],
+                        "zone": zone, "name": name, "type": rtype,
                         "ttl": rrset.get("ttl", 3600), "old": before, "new": after,
                     })
+            changes += [
+                {"zone": zone, "name": host, "type": "A", "ttl": 3600, "old": [], "new": [ip]}
+                for host, ip in missing.items()
+            ]
     return changes
 
 
@@ -200,8 +221,7 @@ def apply_changes(new: dict[str, Any]) -> tuple[int, Path]:
     base = new.get("ns_base_domain") or ""
     if base and not dns.zone_exists(base):
         dns.ensure_server_zone(new)
-    for host_key, ip_key in (("ns1_hostname", "ns1_ip"), ("ns2_hostname", "ns2_ip")):
-        host, ip = new.get(host_key) or "", new.get(ip_key) or ""
+    for host, ip in dns.nameservers(new):
         if base and ip and host.endswith(f".{base}"):
             dns.create_or_replace_zone(base, [dns._rrset(host, "A", [ip])])
     by_zone: dict[str, list[dict[str, Any]]] = {}
@@ -215,17 +235,34 @@ def apply_changes(new: dict[str, Any]) -> tuple[int, Path]:
     return len(changes), backup
 
 
+def _valid_host(value: str) -> str:
+    host = (value or "").strip().rstrip(".").lower()
+    if not dns.HOSTNAME_RE.match(host):
+        raise ValueError(f"Invalid nameserver name: {host or '—'}")
+    return host
+
+
 def proposed_features(
-    *, ns1_hostname: str, ns2_hostname: str, ns1_ip: str, ns2_ip: str, public_ip: str | None = None
+    *, ns1_hostname: str, ns2_hostname: str, ns1_ip: str, ns2_ip: str, public_ip: str | None = None,
+    extra: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The settings as they would be after saving. Raises ValueError on bad input."""
     new = dict(load_features())
     for key, value in (("ns1_hostname", ns1_hostname), ("ns2_hostname", ns2_hostname)):
-        host = (value or "").strip().rstrip(".").lower()
-        if not dns.HOSTNAME_RE.match(host):
-            raise ValueError(f"Invalid nameserver name: {host or '—'}")
-        new[key] = host
+        new[key] = _valid_host(value)
     new["ns1_ip"], new["ns2_ip"] = _valid_ip(ns1_ip), _valid_ip(ns2_ip)
+    if extra is not None:
+        # A row left completely empty removes that nameserver.
+        new["extra_nameservers"] = [
+            {"host": _valid_host(host), "ip": _valid_ip(ip)}
+            for host, ip in extra
+            if host.strip() or ip.strip()
+        ]
+    hosts = [h for h, _ip in dns.nameservers(new)]
+    if len(set(hosts)) != len(hosts):
+        raise ValueError("Each nameserver needs its own name")
+    if len(hosts) > MAX_NAMESERVERS:
+        raise ValueError(f"At most {MAX_NAMESERVERS} nameservers")
     if public_ip is not None:
         new["public_ip"] = _valid_ip(public_ip)
     base = dns.parent_domain(new["ns1_hostname"])
@@ -242,11 +279,15 @@ def move_server_features(new_ip: str) -> dict[str, Any]:
     for key in ("ns1_ip", "ns2_ip"):
         if new.get(key) == old_ip:
             new[key] = new_ip
+    new["extra_nameservers"] = [
+        {**x, "ip": new_ip if x.get("ip") == old_ip else x.get("ip")}
+        for x in new.get("extra_nameservers") or []
+    ]
     return new
 
 
 def unanswered_nameservers(new: dict[str, Any]) -> list[str]:
     """Nameserver IPs on other machines that do not serve this zone yet."""
     base = load_features().get("ns_base_domain") or ""
-    ips = {new.get("ns1_ip"), new.get("ns2_ip")} - {new.get("public_ip"), None, ""}
+    ips = {ip for _host, ip in dns.nameservers(new)} - {new.get("public_ip"), None, ""}
     return sorted(ip for ip in ips if not base or _serial(base, ip) is None)

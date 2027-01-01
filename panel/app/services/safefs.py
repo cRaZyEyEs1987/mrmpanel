@@ -200,13 +200,40 @@ def unlink(path: Path | str, *, missing_ok: bool = False) -> None:
             raise
 
 
-def clear_dir(path: Path | str) -> None:
+def clear_dir(path: Path | str, keep: frozenset[str] = frozenset()) -> None:
+    """Empty a folder. Folders named in ``keep`` survive, at any depth."""
     with open_dir(path) as fd:
-        for name in os.listdir(fd):
-            if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                shutil.rmtree(name, dir_fd=fd)
-            else:
-                os.unlink(name, dir_fd=fd)
+        _clear_fd(fd, keep)
+
+
+def _clear_fd(fd: int, keep: frozenset[str]) -> None:
+    for name in os.listdir(fd):
+        if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+            os.unlink(name, dir_fd=fd)
+        elif not keep:
+            shutil.rmtree(name, dir_fd=fd)
+        elif name not in keep:
+            child = os.open(name, _DIR_FLAGS, dir_fd=fd)
+            try:
+                _clear_fd(child, keep)
+                empty = not os.listdir(child)
+            finally:
+                os.close(child)
+            if empty:
+                os.rmdir(name, dir_fd=fd)
+
+
+def chown_dir(path: Path | str, owner: tuple[int, int]) -> None:
+    """chown a folder itself, not its contents."""
+    with open_dir(path) as fd:
+        _fchown(fd, owner)
+
+
+def set_owner(parent_fd: int, name: str, owner: tuple[int, int]) -> None:
+    """chown one entry without following a link."""
+    if os.geteuid() != 0:
+        return
+    os.chown(name, *owner, dir_fd=parent_fd, follow_symlinks=False)
 
 
 def set_append_only(fd: int, on: bool) -> bool:

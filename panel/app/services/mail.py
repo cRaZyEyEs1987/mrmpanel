@@ -75,6 +75,9 @@ def dns_guidance(domain: str) -> dict[str, Any]:
             f"{ns1}. IN A {ns1_ip}",
             f"{ns2}. IN A {ns2_ip}",
         ]
+        for extra in features.get("extra_nameservers") or []:
+            out["ns"].append(f"{domain}. IN NS {extra['host']}.")
+            out["ns_glue"].append(f"{extra['host']}. IN A {extra['ip']}")
         out["ns_note"] = (
             f"At the registrar, set this domain’s nameservers to {ns1} and {ns2} "
             f"(glue/host records → {ns1_ip} / {ns2_ip}). "

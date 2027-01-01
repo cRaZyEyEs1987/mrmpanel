@@ -155,6 +155,10 @@ def nameserver_status() -> list[dict[str, Any]]:
             str(features.get("ns2_ip") or ""),
             public_ip,
         ),
+        *(
+            _ns_row(f"NS{i}", str(x.get("host") or ""), str(x.get("ip") or ""), public_ip)
+            for i, x in enumerate(features.get("extra_nameservers") or [], start=3)
+        ),
     ]
 
 

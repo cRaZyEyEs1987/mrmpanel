@@ -45,3 +45,64 @@ def test_only_listed_servers_may_copy_a_zone():
     sent.clear()
     c._allow(Client(), "/z", [])
     assert [kind for kind, _ in sent] == ["delete", "delete"]
+
+
+BASE = {
+    "ns_base_domain": "a.com", "public_ip": "203.0.113.1",
+    "ns1_hostname": "ns1.a.com", "ns2_hostname": "ns2.a.com",
+    "ns1_ip": "203.0.113.1", "ns2_ip": "203.0.113.1",
+}
+
+
+def _zones(monkeypatch, zones):
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, path):
+            if path.endswith("/zones"):
+                data = [{"name": f"{z}."} for z in zones]
+            else:
+                data = {"rrsets": zones[path.rsplit("/", 1)[1].rstrip(".")]}
+            return type("R", (), {"raise_for_status": lambda self: None, "json": lambda self: data})()
+
+    monkeypatch.setattr(c.dns, "_client", Client)
+
+
+def _rr(name, rtype, *values):
+    return {"name": f"{name}.", "type": rtype, "records": [{"content": v} for v in values]}
+
+
+def test_a_third_nameserver_is_added_everywhere_and_can_be_removed(monkeypatch):
+    new = {**BASE, "extra_nameservers": [{"host": "ns3.a.com", "ip": "198.51.100.3"}]}
+    two, three = ["ns1.a.com.", "ns2.a.com."], ["ns1.a.com.", "ns2.a.com.", "ns3.a.com."]
+    _zones(monkeypatch, {
+        "a.com": [_rr("a.com", "NS", *two)],
+        "b.com": [_rr("b.com", "NS", *two), _rr("sub.b.com", "NS", "ns.elsewhere.net.")],
+    })
+    plan = {(x["name"], x["type"]): x["new"] for x in c.plan_changes(BASE, new)}
+    assert plan[("b.com", "NS")] == three
+    assert plan[("ns3.a.com", "A")] == ["198.51.100.3"]
+    assert ("sub.b.com", "NS") not in plan
+
+    _zones(monkeypatch, {"b.com": [_rr("b.com", "NS", *three)]})
+    assert c.plan_changes(new, BASE)[0]["new"] == two
+
+
+def test_a_changed_nameserver_ip_is_listed(monkeypatch):
+    _zones(monkeypatch, {"a.com": [_rr("ns2.a.com", "A", "203.0.113.1")]})
+    plan = c.plan_changes(BASE, {**BASE, "ns2_ip": "198.51.100.2"})
+    assert [(x["name"], x["new"]) for x in plan if x["old"]] == [("ns2.a.com", ["198.51.100.2"])]
+
+
+def test_extra_nameserver_input(monkeypatch):
+    monkeypatch.setattr(c, "load_features", lambda: dict(BASE))
+    args = {k: BASE[k] for k in ("ns1_hostname", "ns2_hostname", "ns1_ip", "ns2_ip")}
+    assert c.proposed_features(**args, extra=[("", "")])["extra_nameservers"] == []
+    with pytest.raises(ValueError):
+        c.proposed_features(**args, extra=[("ns1.a.com", "198.51.100.3")])
+    with pytest.raises(ValueError):
+        c.proposed_features(**args, extra=[("ns3.a.com", "")])

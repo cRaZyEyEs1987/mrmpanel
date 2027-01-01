@@ -17,7 +17,15 @@ from typing import Any
 
 from ..config import get_settings
 from . import safefs, sites
-from .users import grant_operator_access, harden_home, owner_ids, user_home
+from .users import (
+    WEB_GID,
+    WEB_UID,
+    grant_operator_access,
+    harden_home,
+    owner_ids,
+    site_file_owner,
+    user_home,
+)
 
 FORMAT_VERSION = 1
 DEFAULT_KEEP_PER_SITE = 5
@@ -26,6 +34,7 @@ BACKUP_MAX_AGE_DAYS = 7
 BACKUP_NAME_RE = re.compile(
     r"^(?:sitebk|accountbk)-\d{8}-\d{6}-[a-z0-9][a-z0-9_.-]{0,80}\.tar\.gz$"
 )
+VCS_DIR_NAMES = frozenset({".git", ".svn", ".hg"})
 # Build caches / deps — recreated on next start for Node stacks; keeps archives small.
 EXCLUDE_DIR_NAMES = frozenset(
     {
@@ -86,6 +95,7 @@ def _site_entries(files_path: Path, tar: tarfile.TarFile, prefix: str) -> int:
             info = tarfile.TarInfo(name=f"{prefix}/{rel}")
             info.mtime = int(st.st_mtime)
             info.mode = stat.S_IMODE(st.st_mode)
+            info.uid, info.gid = st.st_uid, st.st_gid
             if stat.S_ISDIR(st.st_mode):
                 info.type = tarfile.DIRTYPE
                 tar.addfile(info)
@@ -598,8 +608,13 @@ def _extract_files(
     dest: Path,
     prefix: str = "files/",
     owner: tuple[int, int] | None = None,
+    allowed: tuple[tuple[int, int], ...] = (),
 ) -> tuple[int, int]:
-    """Extract members under prefix into dest. Returns (files_written, links_skipped)."""
+    """Extract members under prefix into dest. Returns (files_written, links_skipped).
+
+    An entry keeps its recorded owner only if that is one of ``allowed``;
+    anything else (root, another account, older backups) gets ``owner``.
+    """
     count = 0
     links_skipped = 0
     for member in tar.getmembers():
@@ -611,10 +626,15 @@ def _extract_files(
         if not rel or rel.startswith("/") or ".." in parts:
             continue
         target = dest.joinpath(*parts)
+        recorded = (member.uid, member.gid)
+        wanted = recorded if recorded in allowed else owner
         try:
             if member.isdir():
-                with safefs.open_dir(target, create=True, owner=owner):
-                    pass
+                with safefs.open_dir(target.parent, create=True, owner=owner) as parent:
+                    with safefs.open_dir(target, create=True, owner=owner):
+                        pass
+                    if wanted:
+                        safefs.set_owner(parent, target.name, wanted)
                 continue
             with safefs.open_dir(target.parent, create=True, owner=owner) as parent:
                 if member.issym():
@@ -625,6 +645,8 @@ def _extract_files(
                         except FileNotFoundError:
                             pass
                         os.symlink(member.linkname, target.name, dir_fd=parent)
+                        if wanted:
+                            safefs.set_owner(parent, target.name, wanted)
                         count += 1
                     else:
                         links_skipped += 1
@@ -635,7 +657,7 @@ def _extract_files(
             source = tar.extractfile(member)
             if source is None:
                 continue
-            safefs.write_bytes(target, source.read(), owner=owner, mode=member.mode & 0o777 or 0o644)
+            safefs.write_bytes(target, source.read(), owner=wanted, mode=member.mode & 0o777 or 0o644)
             count += 1
         except safefs.UnsafePath:
             links_skipped += 1
@@ -666,11 +688,13 @@ def _restore_one(
     try:
         if dump_path:
             _import_database(site.get("db") or {}, dump_path)
-        safefs.clear_dir(files_path)
-        ids = owner_ids(username)
-        result = _extract_files(tar, files_path, prefix, ids)
+        # Version control folders are not in backups, so a restore must not delete them.
+        safefs.clear_dir(files_path, keep=VCS_DIR_NAMES)
+        ids = site_file_owner(str(site.get("stack") or ""), username)
+        allowed = tuple(i for i in (owner_ids(username), (WEB_UID, WEB_GID)) if i)
+        result = _extract_files(tar, files_path, prefix, ids, allowed)
         if ids:
-            safefs.chown_tree(files_path, *ids)
+            safefs.chown_dir(files_path, ids)  # the top folder is not in the archive
         grant_operator_access(files_path, recursive=True)
     finally:
         _start_site_container(site)

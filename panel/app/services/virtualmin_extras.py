@@ -139,6 +139,7 @@ def import_dns(zone_text: str, domain: str, old_ips: set[str], report: list[str]
         return
     base = features.get("ns_base_domain") or ""
     protected = {features.get(k) for k in ("ns1_hostname", "ns2_hostname", "hostname")}
+    protected |= {x.get("host") for x in features.get("extra_nameservers") or []}
     copied = 0
     for (name, rtype), values in plan.items():
         if domain == base and name in protected:

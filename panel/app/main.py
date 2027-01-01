@@ -1982,15 +1982,16 @@ async def secondary_dns_script():
     return PlainTextResponse(script.read_text())
 
 
-def _change_request(form: dict[str, str]) -> dict[str, Any]:
+def _change_request(form: Any) -> dict[str, Any]:
     """Proposed settings from either the nameserver form or the server-move form."""
     from .services import dns_cluster
 
     if form.get("action") == "move":
         return dns_cluster.move_server_features(form.get("new_ip", ""))
-    return dns_cluster.proposed_features(**{
-        k: form.get(k, "") for k in ("ns1_hostname", "ns2_hostname", "ns1_ip", "ns2_ip")
-    })
+    return dns_cluster.proposed_features(
+        extra=list(zip(form.getlist("extra_hostname"), form.getlist("extra_ip"), strict=False)),
+        **{k: form.get(k, "") for k in ("ns1_hostname", "ns2_hostname", "ns1_ip", "ns2_ip")},
+    )
 
 
 @app.post("/nameservers/preview", response_class=HTMLResponse)
@@ -2000,7 +2001,7 @@ async def nameservers_preview(request: Request):
         return gate
     from .services import dns_cluster
 
-    form = {k: str(v) for k, v in (await request.form()).items() if k != "csrf_token"}
+    form = await request.form()
     try:
         new = _change_request(form)
         changes = dns_cluster.plan_changes(load_features(), new)
@@ -2008,7 +2009,7 @@ async def nameservers_preview(request: Request):
     except Exception as exc:  # noqa: BLE001
         return _nameservers_page(request, error=str(exc))
     return _nameservers_page(
-        request, preview={"form": form, "changes": changes, "silent": silent, "new": new}
+        request, preview={"form": [(k, v) for k, v in form.multi_items() if k != "csrf_token"], "changes": changes, "silent": silent, "new": new}
     )
 
 
@@ -2019,7 +2020,7 @@ async def nameservers_apply(request: Request):
         return gate
     from .services import dns_cluster
 
-    form = {k: str(v) for k, v in (await request.form()).items() if k != "csrf_token"}
+    form = await request.form()
     try:
         new = _change_request(form)
         if dns_cluster.unanswered_nameservers(new) and form.get("force") != "on":

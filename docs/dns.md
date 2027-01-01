@@ -55,6 +55,15 @@ nameservers there.
 If the server's public IP changes, use **This server's IP changed?** on the
 same page. Also update reverse DNS at your hosting provider.
 
+## More than two nameservers
+
+On the Nameservers page, press **+ Add another nameserver** (up to eight in total),
+then **Preview changes** and apply. Every domain gets the new NS record, and the
+glue record is created. Register the new name and IP at your registrar, and add it
+to each domain's nameserver list there. To remove one, empty both of its boxes.
+Point an extra nameserver only at a server that answers for your zones: this one,
+or a secondary.
+
 ## Secondary DNS (optional)
 
 A second server that copies every domain, so DNS keeps answering if the main

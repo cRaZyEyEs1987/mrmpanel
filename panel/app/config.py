@@ -57,6 +57,7 @@ def default_features() -> dict[str, Any]:
         "ns2_hostname": "",
         "ns1_ip": "",
         "ns2_ip": "",
+        "extra_nameservers": [],
         "mail_security_spf": False,
         "mail_security_dkim": False,
         "mail_security_dmarc": False,
