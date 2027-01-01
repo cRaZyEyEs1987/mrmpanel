@@ -21,6 +21,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 **Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
 **0.4.26 fixes an important security issue — upgrade anything older now** (see [Upgrades](#upgrades)).  
+**New in 0.4.33:** a Generate button for site and mailbox passwords, mail DNS reminders that only appear when a record is really missing, and a backups table that fits smaller screens.  
 **New in 0.4.32:** SFTP works for hosting users, with an SSH access page for adding keys, and PHP and WordPress sites now run as the account that owns them, so users can edit all their files.  
 **New in 0.4.31:** restoring a backup or saving a site's variables no longer stops WordPress uploading and updating, and upgrading repairs sites already affected. **If you host WordPress, upgrade.** You can also add more than two nameservers.  
 **New in 0.4.30:** a Nameservers page that updates every domain when you change names or IPs, and [secondary DNS](docs/dns.md#secondary-dns-optional) on a second server with one command.  

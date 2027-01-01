@@ -144,7 +144,7 @@
       <tbody>
       {% for b in backup_list %}
         <tr>
-          <td>{{ b.created_at }}</td>
+          <td title="{{ b.created_at }}">{{ (b.created_at or "")[:16]|replace("T", " ") }}</td>
           <td>
             {% if b.kind == 'account' %}
             <strong>Full account</strong>{% if b.site_count %} — {{ b.site_count }} site(s){% endif %}
@@ -163,7 +163,7 @@
               <span class="pill" title="Not yet verified">unverified</span>
             {% endif %}
           </td>
-          <td class="muted" title="Backups are kept for 7 days, then removed automatically">
+          <td class="muted" style="white-space:nowrap" title="Backups are kept for 7 days, then removed automatically">
             {% if b.expires_in_days > 1 %}{{ b.expires_in_days }} days{% elif b.expires_in_days == 1 %}tomorrow{% else %}today{% endif %}
           </td>
           <td class="row-actions">

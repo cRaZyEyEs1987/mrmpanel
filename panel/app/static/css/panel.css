@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0f1419;
   --bg2: #161d26;
   --panel: #1c2530;
@@ -720,6 +721,7 @@ button.btn-danger,
 }
 .gap-list li { margin: 0.25rem 0; }
 .table-wrap { overflow-x: auto; }
+.table-wrap .row-actions { flex-wrap: wrap; gap: 0.5rem 0.75rem; }
 .tiny { font-size: 0.78rem; }
 
 .quota-grid {
@@ -840,3 +842,16 @@ button.btn-danger,
 
 label.check { display: inline-flex; flex-direction: row; align-items: center; gap: 0.4rem; margin: 0 0.6rem; }
 label.check input[type="checkbox"] { width: auto; margin: 0; }
+
+/* Sits under the password box without changing the height of the form row. */
+label:has(> .genpass) { position: relative; }
+.genpass {
+  position: absolute; top: 100%; left: 0; display: flex; gap: .9rem; align-items: center;
+  margin-top: .3rem; font-size: .85rem; font-weight: 400; white-space: nowrap;
+}
+.grid-form:has(.genpass), .deploy-fields:has(.genpass) { padding-bottom: 1.8rem; }
+.deploy-form { margin-top: .9rem; }
+.svc-actions a.btn-muted {
+  display: inline-block; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 8px;
+  font-size: .85rem; text-decoration: none;
+}

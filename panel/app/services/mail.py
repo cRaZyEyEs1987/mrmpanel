@@ -131,6 +131,18 @@ def mail_status() -> dict[str, Any]:
     return {"installed": True, "warnings": warnings, "dismissed": dismissed}
 
 
+def _points_here(domain: str, public_ip: str) -> bool:
+    """True when the domain's A record is this server. Unknown counts as no."""
+    if not public_ip:
+        return False
+    try:
+        resolver = dns.resolver.Resolver(configure=True)
+        resolver.lifetime = 3
+        return public_ip in {str(answer) for answer in resolver.resolve(domain, "A")}
+    except (dns.exception.DNSException, OSError):
+        return False
+
+
 def user_domain_warnings(username: str, domains: list[str]) -> dict[str, Any]:
     """Warnings scoped to a hosting user's own domains/subdomains only."""
     features = load_features()
@@ -139,10 +151,18 @@ def user_domain_warnings(username: str, domains: list[str]) -> dict[str, Any]:
     if not domains:
         return {"installed": bool(features.get("mail")), "warnings": warnings}
 
+    # Only remind about records that are really missing.
+    audit: dict[str, Any] = {}
+    if features.get("mail"):
+        try:
+            audit = {row["domain"]: row for row in mail_security_audit(domains)}
+        except Exception:  # noqa: BLE001 - a failed lookup must not break the page
+            audit = {}
+    public_ip = str(features.get("public_ip") or "")
+
     for domain in domains:
-        # Always remind about A record for their hostname
         a_key = f"{domain}:a"
-        if not dismissed.get(a_key):
+        if not dismissed.get(a_key) and not _points_here(domain, public_ip):
             ip = features.get("public_ip") or "YOUR.SERVER.IP"
             warnings.append(
                 {
@@ -174,6 +194,11 @@ def user_domain_warnings(username: str, domains: list[str]) -> dict[str, Any]:
                 key = f"{domain}:{kind}"
                 dkim_ok = (mail_config_dir() / "opendkim" / domain).exists()
                 if kind == "dkim" and dkim_ok:
+                    continue
+                row = audit.get(domain) or {}
+                if kind == "spf" and row and row["spf"]["valid"] and row["mx"]["valid"]:
+                    continue
+                if kind == "dmarc" and row and row["dmarc"]["valid"]:
                     continue
                 if not dismissed.get(key):
                     warnings.append(
