@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import safefs
-from .users import grant_operator_access, owner_ids, user_home
+from .users import grant_operator_access, owner_ids, site_file_owner, user_home
 
 TEXT_EXTENSIONS = {
     ".txt",
@@ -161,15 +161,29 @@ def read_text_file(
     }
 
 
+def _owner_for(username: str, path: Path) -> tuple[int, int] | None:
+    """Who a new file or folder at ``path`` should belong to."""
+    from .sites import list_sites_for_user, site_files_directory
+
+    for site in list_sites_for_user(username):
+        if site.get("stack") != "wordpress":
+            continue
+        root = site_files_directory(site)
+        if root and path.resolve().is_relative_to(root.resolve()):
+            return site_file_owner("wordpress", username)
+    return owner_ids(username)
+
+
 def write_text_file(
     username: str, rel: str, content: str, *, scope_rel: str = ""
 ) -> dict[str, Any]:
     path = resolve_user_path(username, rel, scope_rel=scope_rel)
     if path.exists() and path.is_dir():
         raise IsADirectoryError(rel)
-    with safefs.open_dir(path.parent, create=True, owner=owner_ids(username)):
+    owner = _owner_for(username, path)
+    with safefs.open_dir(path.parent, create=True, owner=owner):
         pass
-    safefs.write_text(path, content, owner=owner_ids(username))
+    safefs.write_text(path, content, owner=owner)
     grant_operator_access(path, recursive=False)
     return {
         "rel": relative_display(username, path, scope_rel=scope_rel),
@@ -188,7 +202,7 @@ def mkdir(username: str, rel: str, name: str, *, scope_rel: str = "") -> dict[st
     with safefs.open_dir(parent) as fd:
         os.mkdir(target.name, 0o755, dir_fd=fd)
     with safefs.open_dir(target) as fd:
-        ids = owner_ids(username)
+        ids = _owner_for(username, target)
         if ids and os.geteuid() == 0:
             os.fchown(fd, *ids)
     grant_operator_access(target, recursive=False)
@@ -209,7 +223,7 @@ def upload_file(
     )
     if len(data) > 50 * 1024 * 1024:
         raise ValueError("Upload limited to 50 MB in the panel")
-    safefs.write_bytes(target, data, owner=owner_ids(username))
+    safefs.write_bytes(target, data, owner=_owner_for(username, target))
     grant_operator_access(target, recursive=False)
     return {
         "rel": relative_display(username, target, scope_rel=scope_rel),

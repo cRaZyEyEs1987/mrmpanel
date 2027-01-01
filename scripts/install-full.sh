@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04, Debian 12–13)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.30"
+MRMPANEL_VERSION="0.4.31"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1177,6 +1177,19 @@ install_systemd_unit() {
   log "Panel service started (http://0.0.0.0:8080)"
 }
 
+repair_wordpress_ownership() {
+  [[ -x "${INSTALL_ROOT}/panel/.venv/bin/python" ]] || return 0
+  (
+    cd "${INSTALL_ROOT}/panel" || exit 1
+    MRMPANEL_DATA="$DATA_ROOT" MRMPANEL_FEATURES="$FEATURES_FILE" \
+      "${INSTALL_ROOT}/panel/.venv/bin/python" - <<'PY'
+from app.services import sites
+for domain in sites.repair_wordpress_ownership():
+    print(f"WordPress file ownership checked: {domain}")
+PY
+  ) || warn "Could not check WordPress file ownership"
+}
+
 bootstrap_dns_zone() {
   [[ "$FEATURE_DNS" == "1" ]] || return 0
   log "Waiting for PowerDNS API…"
@@ -1473,6 +1486,7 @@ start_stack() {
   install_panel_venv
   install_jail_helpers
   install_systemd_unit
+  repair_wordpress_ownership
   sync_operator_home_access
   # Seed hosting plans and backfill missing plan_id on upgrades
   (

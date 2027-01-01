@@ -64,3 +64,16 @@ def test_wordpress_files_belong_to_the_web_user(monkeypatch):
     monkeypatch.setattr(users, "owner_ids", lambda username: (1001, 1001))
     assert users.site_file_owner("wordpress", "bob") == (33, 33)
     assert users.site_file_owner("static-nginx", "bob") == (1001, 1001)
+
+
+def test_upgrade_repairs_only_wordpress_sites(monkeypatch, tmp_path):
+    from app.services import sites
+
+    rows = [{"domain": "wp.test", "stack": "wordpress"}, {"domain": "static.test", "stack": "static-nginx"}]
+    changed = []
+    monkeypatch.setattr(sites, "list_sites", lambda: rows)
+    monkeypatch.setattr(sites, "site_files_directory", lambda site: tmp_path)
+    monkeypatch.setattr(safefs, "chown_tree", lambda path, uid, gid: changed.append((uid, gid)))
+
+    assert sites.repair_wordpress_ownership() == ["wp.test"]
+    assert changed == [(33, 33)]

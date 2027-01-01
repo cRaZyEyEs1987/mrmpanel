@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -51,6 +52,9 @@ def _read_wp_version(domain_dir: Path) -> str | None:
         return None
     m = re.search(r"\$wp_version\s*=\s*'([^']+)'", safefs.read_text(vp))
     return m.group(1) if m else None
+
+
+log = logging.getLogger(__name__)
 
 
 def _sites_dir() -> Path:
@@ -1471,6 +1475,27 @@ def set_env_vars(site_id: str, text: str) -> dict[str, Any]:
         app_version=site.get("app_version"),
     )
     return update_site_meta(site_id, container=cname, container_id=container.id)
+
+
+def repair_wordpress_ownership() -> list[str]:
+    """Give every WordPress site's files back to the web user.
+
+    Versions before 0.4.31 could hand them to the account or to root, which
+    stops uploads and updates. The installer runs this on every upgrade.
+    """
+    repaired = []
+    for site in list_sites():
+        if site.get("stack") != "wordpress":
+            continue
+        try:
+            path = site_files_directory(site)
+            if path is None or not path.is_dir():
+                continue
+            safefs.chown_tree(path, WEB_UID, WEB_GID)
+            repaired.append(str(site.get("domain")))
+        except OSError as exc:
+            log.warning("could not repair ownership of %s: %s", site.get("domain"), exc)
+    return repaired
 
 
 def site_files_directory(site: dict[str, Any]) -> Path | None:

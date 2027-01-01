@@ -21,6 +21,7 @@ optional shared mail/SQL/DNS. No Docker-in-Docker.
 **Docs / install guides (human-readable):** https://mrmpanel.hostingandstuff.online  
 **Source:** https://github.com/cRaZyEyEs1987/mrmpanel  
 **0.4.26 fixes an important security issue — upgrade anything older now** (see [Upgrades](#upgrades)).  
+**New in 0.4.31:** restoring a backup or saving a site's variables no longer stops WordPress uploading and updating, and upgrading repairs sites already affected. **If you host WordPress, upgrade.** You can also add more than two nameservers.  
 **New in 0.4.30:** a Nameservers page that updates every domain when you change names or IPs, and [secondary DNS](docs/dns.md#secondary-dns-optional) on a second server with one command.  
 **New in 0.4.29:** DKIM keys are loaded into the mail server as soon as you enable them, and Enable HTTPS works on a brand-new name. **If you use mail, upgrade.**  
 **New in 0.4.28:** [move from Virtualmin](docs/virtualmin-import.md) over SSH or by upload, with mail aliases and DNS records; Debian 12–13 support; and a WP Admin button for WordPress sites.  
