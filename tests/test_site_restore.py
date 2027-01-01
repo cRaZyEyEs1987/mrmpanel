@@ -73,7 +73,7 @@ def test_upgrade_repairs_only_wordpress_sites(monkeypatch, tmp_path):
     changed = []
     monkeypatch.setattr(sites, "list_sites", lambda: rows)
     monkeypatch.setattr(sites, "site_files_directory", lambda site: tmp_path)
-    monkeypatch.setattr(safefs, "chown_tree", lambda path, uid, gid: changed.append((uid, gid)))
+    monkeypatch.setattr(sites.safefs, "chown_tree", lambda path, uid, gid: changed.append((uid, gid)))
 
     assert sites.repair_wordpress_ownership() == ["wp.test"]
     assert changed == [(33, 33)]
