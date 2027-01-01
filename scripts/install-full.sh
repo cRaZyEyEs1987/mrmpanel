@@ -2,7 +2,7 @@
 # mrmpanel installer — fresh servers only (Alma/Rocky/RHEL 9–10, Ubuntu 24.04, Debian 12–13)
 set -euo pipefail
 
-MRMPANEL_VERSION="0.4.28"
+MRMPANEL_VERSION="0.4.29"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Full installer lives in scripts/ — package root is one level up
 if [[ -d "${SCRIPT_DIR}/../panel" && -d "${SCRIPT_DIR}/../compose" ]]; then
@@ -1526,6 +1526,15 @@ PY
         docker compose --profile web up -d --force-recreate traefik >/dev/null 2>&1 || true
       fi
     fi
+
+  # DKIM keys made since the mail container was created are not loaded yet.
+  if [[ "$FEATURE_MAIL" == "1" ]]; then
+    docker exec mrmpanel-mail sh -c 'src=/tmp/docker-mailserver/opendkim
+      [ -f "$src/KeyTable" ] || exit 0
+      cp -a "$src/." /etc/opendkim/ && chown -R opendkim:opendkim /etc/opendkim \
+        && chmod -R 0700 /etc/opendkim/keys && supervisorctl restart opendkim' >/dev/null \
+      || warn "Could not load DKIM keys into the mail server; press Enable DKIM on the Mail page"
+  fi
 
   # The server's own DNS zone must exist before Let's Encrypt looks the name up.
   # Traefik asked at startup and does not retry by itself, so restart it.

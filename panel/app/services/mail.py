@@ -554,6 +554,31 @@ def mailbox_storage_path(email: str) -> str | None:
     return str(path) if path.exists() else None
 
 
+def load_dkim_keys() -> None:
+    """Make the running mail server sign with the keys in its config folder.
+
+    docker-mailserver copies them into OpenDKIM only when the container is
+    first set up, so a key made later is published but never used.
+    """
+    script = (
+        "set -e; src=/tmp/docker-mailserver/opendkim; "
+        '[ -f "$src/KeyTable" ] || exit 0; '
+        'cp -a "$src/." /etc/opendkim/; '
+        "chown -R opendkim:opendkim /etc/opendkim; "
+        "chmod -R 0700 /etc/opendkim/keys; "
+        "supervisorctl restart opendkim"
+    )
+    result = subprocess.run(
+        ["docker", "exec", _mail_container(), "sh", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "unknown error").strip()
+        raise RuntimeError(f"DKIM key made, but the mail server did not load it: {detail}")
+
+
 def enable_dkim(domain: str) -> str:
     if not load_features().get("mail"):
         raise RuntimeError("Mail not installed")
@@ -571,6 +596,7 @@ def enable_dkim(domain: str) -> str:
     if result.returncode and not any(path.exists() for path in key_paths):
         detail = (result.stderr or result.stdout or "unknown error").strip()
         raise RuntimeError(f"DKIM generation failed: {detail}")
+    load_dkim_keys()
     # Mark configured
     dkim_dir = mail_config_dir() / "opendkim"
     dkim_dir.mkdir(parents=True, exist_ok=True)
