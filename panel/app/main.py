@@ -4209,6 +4209,69 @@ def _backup_public_key(username: str) -> str:
         return "unavailable (ssh-keygen failed on this server)"
 
 
+def _ssh_page(request: Request, username: str, prefix: str) -> HTMLResponse:
+    try:
+        keys, error = users.list_ssh_keys(username), request.session.pop("ssh_error", None)
+    except Exception as exc:  # noqa: BLE001
+        keys, error = [], str(exc)
+    return templates.TemplateResponse(request, "user/ssh.html", ctx(
+        request, ssh_user=username, ssh_keys=keys, prefix=prefix, error=error,
+        ssh_host=load_features().get("hostname") or request.url.hostname,
+        ok=request.session.pop("ssh_ok", None),
+    ))
+
+
+def _ssh_change(request: Request, username: str, prefix: str, key: str, remove: str) -> RedirectResponse:
+    try:
+        if remove:
+            users.remove_ssh_key(username, remove)
+            request.session["ssh_ok"] = "Key removed"
+        else:
+            users.add_ssh_key(username, key)
+            request.session["ssh_ok"] = "Key added. You can log in now."
+    except Exception as exc:  # noqa: BLE001
+        request.session["ssh_error"] = str(exc)
+    return RedirectResponse(prefix, status_code=303)
+
+
+@app.get("/ssh", response_class=HTMLResponse)
+async def admin_ssh_page(request: Request):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    return _ssh_page(request, username, "/ssh")
+
+
+@app.post("/ssh")
+async def admin_ssh_change(request: Request, key: str = Form(""), remove: str = Form("")):
+    gate = require_admin(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    username = selected_admin_user(request)
+    if not username:
+        return RedirectResponse("/users", status_code=303)
+    return _ssh_change(request, username, "/ssh", key, remove)
+
+
+@app.get("/u/ssh", response_class=HTMLResponse)
+async def user_ssh_page(request: Request):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    return _ssh_page(request, gate["username"], "/u/ssh")
+
+
+@app.post("/u/ssh")
+async def user_ssh_change(request: Request, key: str = Form(""), remove: str = Form("")):
+    gate = require_hosting_user(request)
+    if isinstance(gate, RedirectResponse):
+        return gate
+    return _ssh_change(request, gate["username"], "/u/ssh", key, remove)
+
+
 def _render_backups_page(request: Request, username: str, prefix: str, section: str = "main") -> HTMLResponse:
     flash_ok = request.session.pop("u_backups_ok", None)
     flash_error = request.session.pop("u_backups_error", None)

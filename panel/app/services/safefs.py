@@ -223,19 +223,6 @@ def _clear_fd(fd: int, keep: frozenset[str]) -> None:
                 os.rmdir(name, dir_fd=fd)
 
 
-def chown_dir(path: Path | str, owner: tuple[int, int]) -> None:
-    """chown a folder itself, not its contents."""
-    with open_dir(path) as fd:
-        _fchown(fd, owner)
-
-
-def set_owner(parent_fd: int, name: str, owner: tuple[int, int]) -> None:
-    """chown one entry without following a link."""
-    if os.geteuid() != 0:
-        return
-    os.chown(name, *owner, dir_fd=parent_fd, follow_symlinks=False)
-
-
 def set_append_only(fd: int, on: bool) -> bool:
     """Toggle the append-only flag on an open directory.
 

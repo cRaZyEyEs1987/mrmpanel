@@ -429,9 +429,6 @@ def run_import(
                 f"Check .backup/{domain}_virtualmin-nginx inside the backup"
             )
 
-        if info["stack"] == "wordpress":
-            safefs.chown_tree(site_dir, *users.site_file_owner("wordpress", username))
-
         say("Starting the site…", 65)
         stack = get_stack(info["stack"])
         versions = stack_versions(stack)

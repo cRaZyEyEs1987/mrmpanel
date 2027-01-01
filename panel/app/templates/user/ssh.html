@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}SSH access — {{ title }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>SSH and SFTP access</h1>
+  <p class="muted">Log in as <strong>{{ ssh_user }}</strong> to manage your own sites. Your files are in <code>domains/</code>.</p>
+</header>
+{% if error %}<p class="alert error">{{ error }}</p>{% endif %}
+{% if ok %}<p class="alert ok">{{ ok }}</p>{% endif %}
+
+<section class="card-form">
+  <h2>Connect</h2>
+  <pre style="white-space:pre-wrap"><code>ssh {{ ssh_user }}@{{ ssh_host }}
+sftp {{ ssh_user }}@{{ ssh_host }}</code></pre>
+  <p class="muted">Programs such as FileZilla: protocol SFTP, port 22.</p>
+</section>
+
+<section class="card-form" style="margin-top:1.5rem">
+  <h2>Your keys</h2>
+  {% if ssh_keys %}
+  <table class="data">
+    <tbody>
+    {% for k in ssh_keys %}
+      <tr><td><code>{{ k.split()[0] }} …{{ k.split()[1][-16:] }}</code></td><td>{{ k.split()[2:]|join(' ') }}</td>
+        <td><form method="post" action="{{ prefix }}" onsubmit="return confirm('Remove this key?');">
+          <input type="hidden" name="remove" value="{{ k }}"><button type="submit" class="danger">Remove</button></form></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No keys yet.</p>
+  {% endif %}
+  <form method="post" action="{{ prefix }}" class="grid-form">
+    <label>Public key <input type="text" name="key" placeholder="ssh-ed25519 AAAA... you@computer" required></label>
+    <button type="submit">Add key</button>
+  </form>
+  <p class="muted">Make one on your computer with <code>ssh-keygen -t ed25519</code>, then paste the contents of the <code>.pub</code> file. Never paste the private key.</p>
+</section>
+{% endblock %}

@@ -1,22 +1,13 @@
 #!/bin/bash
-# Restricted login shell for mrmpanel hosting users — stays in $HOME
+# Login shell for mrmpanel hosting users. It runs with the account's own rights only.
 export HOME="${HOME:-/home/$USER}"
 cd "$HOME" || exit 1
-# Clear PATH to safe bins only
+# Start from a known PATH
 export PATH=/usr/local/bin:/usr/bin:/bin
 # Prevent leaving home via CDPATH tricks
 unset CDPATH
-# Interactive bash with restricted mode when possible
-if [[ -n "$SSH_ORIGINAL_COMMAND" ]]; then
-  # Allow only sftp-server style or deny arbitrary commands
-  case "$SSH_ORIGINAL_COMMAND" in
-    internal-sftp|/usr/lib*/openssh/sftp-server*)
-      exec $SSH_ORIGINAL_COMMAND
-      ;;
-    *)
-      echo "Only interactive SSH or SFTP is allowed."
-      exit 1
-      ;;
-  esac
+# sshd runs "$SHELL -c <command>" for SFTP, scp, rsync, git and remote commands.
+if [[ "$1" == "-c" ]]; then
+  exec /bin/bash -c "$2"
 fi
 exec /bin/bash --noprofile --rcfile /etc/mrmpanel/bashrc-jail

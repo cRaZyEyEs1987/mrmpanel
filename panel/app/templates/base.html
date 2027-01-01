@@ -65,6 +65,7 @@
         <a href="/mail" class="nav-child dim">Mail <span class="badge">off</span></a>
         {% endif %}
         <a href="/plugins" class="nav-child {% if request.url.path.startswith('/plugins') %}active{% endif %}">Plugins</a>
+        <a href="/ssh" class="nav-child {% if request.url.path == '/ssh' %}active{% endif %}">SSH access</a>
         <a href="/backups" class="nav-child {% if request.url.path == '/backups' %}active{% endif %}">Backups</a>
         <a href="/backups/schedule" class="nav-child {% if request.url.path == '/backups/schedule' %}active{% endif %}">Backup schedule</a>
         <a href="/backups/report" class="nav-child {% if request.url.path == '/backups/report' %}active{% endif %}">Backup report</a>
@@ -80,6 +81,7 @@
         <a href="/u/domains" class="{% if request.url.path.startswith('/u/domains') %}active{% endif %}">My domains</a>
         {% if features.web %}
         <a href="/u/sites" class="{% if request.url.path.startswith('/u/sites') %}active{% endif %}">My sites</a>
+        <a href="/u/ssh" class="{% if request.url.path == '/u/ssh' %}active{% endif %}">SSH access</a>
         <a href="/u/backups" class="{% if request.url.path.startswith('/u/backups') %}active{% endif %}">Backups</a>
         <a href="/u/backups/schedule" class="{% if request.url.path == '/u/backups/schedule' %}active{% endif %}">Backup schedule</a>
         <a href="/u/backups/report" class="{% if request.url.path == '/u/backups/report' %}active{% endif %}">Backup report</a>

@@ -12,4 +12,4 @@ _mrm_cd() {
   esac
 }
 PS1='\u@\h:\w\$ '
-echo "mrmpanel jail — you are restricted to $HOME"
+[[ $- == *i* ]] && echo "mrmpanel shell — your sites are in ~/domains"

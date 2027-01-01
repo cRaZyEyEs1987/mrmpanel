@@ -26,10 +26,9 @@ from .stacks import (
     validate_app_version,
 )
 from .users import (
-    WEB_GID,
-    WEB_UID,
     ensure_domain_dir,
     grant_operator_access,
+    grant_user_access,
     harden_home,
     owner_ids,
     user_home,
@@ -340,6 +339,7 @@ def _run_container(
     site_id: str,
     progress: Any = None,
     app_version: str | None = None,
+    pull: bool = True,
 ) -> Any:
     def p(msg: str, pct: int | None = None) -> None:
         if progress:
@@ -377,7 +377,7 @@ def _run_container(
         kwargs["working_dir"] = stack["workdir"]
 
     # Always pull WordPress tags so floating 7.0-* picks up current core, not a stale local image
-    if image.startswith("wordpress:"):
+    if pull and image.startswith("wordpress:"):
         p(f"Pulling {image} (ensures current WordPress core)…", 30)
         client.images.pull(image)
         p(f"Image ready: {image}", 55)
@@ -389,6 +389,8 @@ def _run_container(
             p(f"Pulling image {image} (this can take a few minutes)…", 30)
             client.images.pull(image)
             p(f"Pulled {image}", 55)
+
+    _run_as_owner(kwargs, client.images.get(image).attrs.get("Config") or {}, username)
 
     p(f"Starting container {cname}", 65)
     container = client.containers.run(**kwargs)
@@ -646,7 +648,9 @@ def deploy_site(
             php_version=chosen or default_version(stack) or "8.3",
         )
         # WP-CLI runs as root; without this WordPress cannot upload or update.
-        safefs.chown_tree(domain_dir, WEB_UID, WEB_GID)
+        ids = owner_ids(username)
+        if ids:
+            safefs.chown_tree(domain_dir, *ids)
         meta["wp_admin_user"] = wp_user
         meta["wp_admin_email"] = wp_email
         if generated:
@@ -667,6 +671,7 @@ def deploy_site(
     # Containers may preserve restrictive source modes while unpacking an app.
     # Reapply the named ACL after deployment so the panel operator retains SFTP access.
     grant_operator_access(domain_dir)
+    grant_user_access(username, domain_dir)
     _save_site(meta)
 
     if features.get("web") and features.get("mail"):
@@ -1477,25 +1482,83 @@ def set_env_vars(site_id: str, text: str) -> dict[str, Any]:
     return update_site_meta(site_id, container=cname, container_id=container.id)
 
 
-def repair_wordpress_ownership() -> list[str]:
-    """Give every WordPress site's files back to the web user.
+# Images whose web server and PHP run as a named user that we can renumber.
+_WEB_USERS = (("wordpress:", "www-data"), ("php:", "www-data"), ("webdevops/", "application"))
 
-    Versions before 0.4.31 could hand them to the account or to root, which
-    stops uploads and updates. The installer runs this on every upgrade.
+# Renumber that user to the account, then start the image as it normally would.
+_RUN_AS_SCRIPT = (
+    'groupmod -o -g "${MRM_RUN_AS#*:}" "$0" && usermod -o -u "${MRM_RUN_AS%:*}" "$0" '
+    '&& exec "$@"'
+)
+
+
+def web_user(image: str, username: str) -> tuple[str, str] | None:
+    """(container user, "uid:gid" of the account) for images that run PHP, else None."""
+    ids = owner_ids(username)
+    name = next((user for prefix, user in _WEB_USERS if image.startswith(prefix)), None)
+    if not ids or not name or ids[0] == 0:
+        return None
+    return name, f"{ids[0]}:{ids[1]}"
+
+
+def _run_as_owner(kwargs: dict[str, Any], image_config: dict[str, Any], username: str) -> None:
+    """Change container settings so the site's PHP runs as the account owning its files."""
+    who = web_user(str(kwargs["image"]), username)
+    if not who:
+        return
+    name, ids = who
+    command = kwargs.get("command") or image_config.get("Cmd") or []
+    if isinstance(command, str):
+        command = ["/bin/sh", "-c", command]
+    kwargs["environment"]["MRM_RUN_AS"] = ids
+    kwargs["entrypoint"] = ["/bin/sh", "-c", _RUN_AS_SCRIPT, name]
+    kwargs["command"] = [*(image_config.get("Entrypoint") or []), *command]
+
+
+def _runs_as_owner(site: dict[str, Any], ids: str) -> bool:
+    container = _client().containers.get(str(site.get("container")))
+    return f"MRM_RUN_AS={ids}" in (container.attrs.get("Config", {}).get("Env") or [])
+
+
+def _recreate_as_owner(site: dict[str, Any]) -> bool:
+    """Restart an older site's container as its owner. True if it was recreated."""
+    stack = get_stack(site.get("stack") or "")
+    who = web_user(str(site.get("image") or ""), site["username"])
+    if not stack or not who or _runs_as_owner(site, who[1]):
+        return False
+    was_running = _client().containers.get(str(site.get("container"))).status == "running"
+    container, cname, _image = _run_container(
+        username=site["username"], domain=site["domain"], stack=stack, stack_id=site["stack"],
+        version=site.get("version"), domain_dir=Path(site["path"]), db_info=site.get("db"),
+        site_id=site["id"], app_version=site.get("app_version"), pull=False,
+    )
+    if not was_running:
+        container.stop()
+    update_site_meta(site["id"], container=cname, container_id=container.id)
+    return True
+
+
+def apply_user_access() -> list[str]:
+    """Make every site belong to its account and run as it. Run on each upgrade.
+
+    Returns a line per site for the installer to print.
     """
-    repaired = []
+    report = []
     for site in list_sites():
-        if site.get("stack") != "wordpress":
-            continue
+        domain = str(site.get("domain"))
         try:
             path = site_files_directory(site)
-            if path is None or not path.is_dir():
+            ids = owner_ids(str(site.get("username")))
+            if path is None or not path.is_dir() or not ids:
                 continue
-            safefs.chown_tree(path, WEB_UID, WEB_GID)
-            repaired.append(str(site.get("domain")))
-        except OSError as exc:
-            log.warning("could not repair ownership of %s: %s", site.get("domain"), exc)
-    return repaired
+            safefs.chown_tree(path, *ids)
+            grant_operator_access(path)
+            grant_user_access(site["username"], path)
+            restarted = _recreate_as_owner(site)
+            report.append(f"{domain}: owner {site['username']}" + (", restarted as that user" if restarted else ""))
+        except Exception as exc:  # noqa: BLE001 - one broken site must not stop the upgrade
+            report.append(f"{domain}: FAILED - {exc}")
+    return report
 
 
 def site_files_directory(site: dict[str, Any]) -> Path | None:

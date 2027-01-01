@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import json
 import os
@@ -54,7 +56,15 @@ def operator_user() -> str:
 
 def grant_operator_access(path: Path, recursive: bool = True) -> None:
     """Grant the installer account access without changing owner/mode semantics."""
-    username = operator_user()
+    _grant_access(operator_user(), path, recursive)
+
+
+def grant_user_access(username: str, path: Path) -> None:
+    """Let an account edit everything in its site, including files a container creates."""
+    _grant_access(username, path, True)
+
+
+def _grant_access(username: str | None, path: Path, recursive: bool) -> None:
     if not username or not path.exists() or not shutil.which("setfacl"):
         return
 
@@ -109,6 +119,72 @@ def _apply_acl(username: str, directories: list[Path], plain_files: list[Path]) 
     for start in range(0, len(directories), 200):
         batch = directories[start : start + 200]
         _run(["setfacl", "-P", "-m", f"d:u:{username}:rwx", *map(str, batch)])
+
+
+SSH_KEY_TYPES = (
+    "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+)
+
+
+def clean_public_key(text: str) -> str:
+    """One public key line without options, or ValueError."""
+    parts = (text or "").strip().split()
+    if "PRIVATE KEY" in (text or ""):
+        raise ValueError("That is a private key. Paste the public one (the .pub file).")
+    if len((text or "").strip().splitlines()) != 1 or len(parts) < 2 or parts[0] not in SSH_KEY_TYPES:
+        raise ValueError("Paste one public key line, starting with ssh-ed25519 or ssh-rsa")
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+        size = int.from_bytes(blob[:4], "big")
+        if blob[4 : 4 + size].decode() != parts[0] or len(blob) <= 4 + size:
+            raise ValueError
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("That key is damaged. Copy the whole line again.") from exc
+    comment = re.sub(r"[^A-Za-z0-9@._+ -]", "", " ".join(parts[2:]))[:80]
+    return " ".join(filter(None, [parts[0], parts[1], comment]))
+
+
+def _as_user(username: str, script: str, data: str = "") -> str:
+    """Run a fixed shell script as the account, so a link it planted cannot reach further."""
+    ids = owner_ids(username)
+    if not ids:
+        raise ValueError("Unknown system user")
+    home = str(user_home(username))
+    identity = {"user": ids[0], "group": ids[1], "extra_groups": []} if os.geteuid() == 0 else {}
+    r = subprocess.run(
+        ["/bin/sh", "-c", script], input=data, capture_output=True, text=True, timeout=20,
+        cwd=home, env={"HOME": home, "PATH": "/usr/bin:/bin"}, **identity,
+    )
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "could not update SSH keys").strip()[-300:])
+    return r.stdout
+
+
+def list_ssh_keys(username: str) -> list[str]:
+    text = _as_user(username, "cat .ssh/authorized_keys 2>/dev/null || true")
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+
+
+def _write_ssh_keys(username: str, keys: list[str]) -> None:
+    _as_user(
+        username,
+        "umask 077 && mkdir -p .ssh && chmod 700 .ssh && cat > .ssh/authorized_keys.new"
+        " && mv .ssh/authorized_keys.new .ssh/authorized_keys",
+        "".join(f"{k}\n" for k in keys),
+    )
+
+
+def add_ssh_key(username: str, text: str) -> None:
+    key = clean_public_key(text)
+    keys = list_ssh_keys(username)
+    if any(key.split()[1] in existing.split() for existing in keys):
+        raise ValueError("That key is already added")
+    _write_ssh_keys(username, [*keys, key])
+
+
+def remove_ssh_key(username: str, key: str) -> None:
+    _write_ssh_keys(username, [k for k in list_ssh_keys(username) if k != key])
 
 
 def _user_meta_path(username: str) -> Path:
@@ -411,17 +487,6 @@ def owner_ids(username: str) -> tuple[int, int] | None:
     except KeyError:
         return None
     return pw.pw_uid, pw.pw_gid
-
-
-# The official WordPress image runs Apache and PHP as www-data.
-WEB_UID = WEB_GID = 33
-
-
-def site_file_owner(stack_id: str, username: str) -> tuple[int, int] | None:
-    """Who a site's files must belong to so the application can write them."""
-    if stack_id == "wordpress":
-        return WEB_UID, WEB_GID
-    return owner_ids(username)
 
 
 # Folders whose contents Docker mounts or root reads back. The user keeps full

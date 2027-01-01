@@ -15,7 +15,7 @@ from typing import Any
 
 from ..config import get_settings
 from . import safefs, sites
-from .users import owner_ids, site_file_owner, user_home
+from .users import owner_ids, user_home
 
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _REPO_RE = re.compile(r"^https?://[^\s/]+(/[^\s]*)?$|^git@[^\s:]+:[^\s]+$")
@@ -174,11 +174,10 @@ def deploy_from_git_webhook(
             raise RuntimeError(
                 (result.stderr or result.stdout or "Clone failed").strip()[-500:]
             )
-        file_ids = site_file_owner(str(site.get("stack") or ""), username)
-        written = _copy_tree_contents(clone_dir, files_path, file_ids)
+        written = _copy_tree_contents(clone_dir, files_path, ids)
         _remove_deleted_files(site_id, files_path, written)
-        if file_ids:
-            safefs.chown_tree(files_path, *file_ids)
+        if ids:
+            safefs.chown_tree(files_path, *ids)
 
         # Determine default commands based on stack
         if not commands:
