@@ -8,7 +8,7 @@
 {% endmacro %}
 <header class="page-head">
   <h1>Import from Virtualmin</h1>
-  <p class="muted">Brings over website files, MariaDB databases, mailboxes, their mail and aliases. DNS records are optional, and old server addresses in them are changed to this server's. Certificates, cron jobs and PHP settings are not imported.</p>
+  <p class="muted">Brings over website files{% if features.mail %}, MariaDB databases, mailboxes, their mail and aliases{% else %} and MariaDB databases{% endif %}. DNS records are optional, and old server addresses in them are changed to this server's. Certificates, cron jobs and PHP settings are not imported.</p>
 </header>
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
 

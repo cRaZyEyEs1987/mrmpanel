@@ -128,7 +128,7 @@
 
 <section class="card-form" style="margin-top:1.5rem">
   <h2>This server's IP changed?</h2>
-  <p class="muted">Rewrites website records and mail SPF from {{ features.public_ip }} to the new address. Also update the glue at your registrar and reverse DNS at your hosting provider.</p>
+  <p class="muted">Rewrites website records{% if features.mail %} and mail SPF{% endif %} from {{ features.public_ip }} to the new address. Also update the glue at your registrar and reverse DNS at your hosting provider.</p>
   <form method="post" action="/nameservers/preview" class="grid-form">
     <input type="hidden" name="action" value="move">
     <label>New server IP <input type="text" name="new_ip" required></label>

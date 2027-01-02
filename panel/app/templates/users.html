@@ -21,8 +21,8 @@
           {{ p.name }}
           (disk {{ format_limit(p.disk_gb) }}{% if p.disk_gb is not none %} GB{% endif %},
           {{ format_limit(p.domains) }} domains,
-          {{ format_limit(p.sites) }} sites,
-          {{ format_limit(p.mailboxes) }} mail)
+          {{ format_limit(p.sites) }} sites{% if features.mail %},
+          {{ format_limit(p.mailboxes) }} mail{% endif %})
         </option>
         {% endfor %}
       </select>
@@ -60,8 +60,8 @@
             {% if u.quota %}
               {{ u.quota.usage.disk_gb }}{% if u.quota.limits.disk_gb is not none %}/{{ u.quota.limits.disk_gb }}{% endif %} GB ·
               {{ u.quota.usage.domains }}{% if u.quota.limits.domains is not none %}/{{ u.quota.limits.domains }}{% endif %} dom ·
-              {{ u.quota.usage.sites }}{% if u.quota.limits.sites is not none %}/{{ u.quota.limits.sites }}{% endif %} sites ·
-              {{ u.quota.usage.mailboxes }}{% if u.quota.limits.mailboxes is not none %}/{{ u.quota.limits.mailboxes }}{% endif %} mail
+              {{ u.quota.usage.sites }}{% if u.quota.limits.sites is not none %}/{{ u.quota.limits.sites }}{% endif %} sites{% if features.mail %} ·
+              {{ u.quota.usage.mailboxes }}{% if u.quota.limits.mailboxes is not none %}/{{ u.quota.limits.mailboxes }}{% endif %} mail{% endif %}
             {% else %}—{% endif %}
           </td>
           <td>{{ u.created_at }}</td>
@@ -104,7 +104,7 @@
           <th>Disk</th>
           <th>Domains</th>
           <th>Sites</th>
-          <th>Mailboxes</th>
+          {% if features.mail %}<th>Mailboxes</th>{% endif %}
           <th></th>
         </tr>
       </thead>
@@ -117,7 +117,8 @@
               <label>Disk GB<input name="disk_gb" value="{{ '' if p.disk_gb is none else p.disk_gb }}" placeholder="Infinite"></label>
               <label>Domains<input name="domains_limit" value="{{ '' if p.domains is none else p.domains }}" placeholder="Infinite"></label>
               <label>Sites<input name="sites_limit" value="{{ '' if p.sites is none else p.sites }}" placeholder="Infinite"></label>
-              <label>Mailboxes<input name="mailboxes_limit" value="{{ '' if p.mailboxes is none else p.mailboxes }}" placeholder="Infinite"></label>
+              {% if features.mail %}<label>Mailboxes<input name="mailboxes_limit" value="{{ '' if p.mailboxes is none else p.mailboxes }}" placeholder="Infinite"></label>
+              {% else %}<input type="hidden" name="mailboxes_limit" value="{{ '' if p.mailboxes is none else p.mailboxes }}">{% endif %}
               <div class="svc-actions">
                 <button type="submit">Save</button>
                 {% if p.id != 'unlimited' %}
@@ -140,7 +141,7 @@
       <label>Disk GB<input name="disk_gb" placeholder="Infinite"></label>
       <label>Domains<input name="domains_limit" placeholder="Infinite"></label>
       <label>Sites<input name="sites_limit" placeholder="Infinite"></label>
-      <label>Mailboxes<input name="mailboxes_limit" placeholder="Infinite"></label>
+      {% if features.mail %}<label>Mailboxes<input name="mailboxes_limit" placeholder="Infinite"></label>{% endif %}
       <button type="submit">Create plan</button>
     </form>
   </section>

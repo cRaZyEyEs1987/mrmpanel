@@ -5,7 +5,7 @@
   <h1>My domains</h1>
   <p class="muted">
     Add a domain here first, then deploy its main site or subdomains under My sites.
-    Nameservers = public NS vs this panel. Mail = MX/SPF/DKIM/DMARC (fix gaps from your dashboard).
+    Nameservers = public NS vs this panel.{% if features.mail %} Mail = MX/SPF/DKIM/DMARC (fix gaps from your dashboard).{% endif %}
   </p>
 </header>
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}
@@ -27,7 +27,7 @@
 </section>
 
 <table class="data">
-  <thead><tr><th>Domain</th><th>Zone</th><th>Nameservers</th><th>Mail</th><th></th></tr></thead>
+  <thead><tr><th>Domain</th><th>Zone</th><th>Nameservers</th>{% if features.mail %}<th>Mail</th>{% endif %}<th></th></tr></thead>
   <tbody>
   {% for item in domain_list %}
     <tr>
@@ -44,10 +44,9 @@
         <span class="muted">—</span>
         {% endif %}
       </td>
+      {% if features.mail %}
       <td>
-        {% if not features.mail %}
-        <span class="muted">n/a</span>
-        {% elif item.mail_sec %}
+        {% if item.mail_sec %}
         <div class="sec-pills" title="{{ item.mail_sec.detail }}">
           <span class="pill {% if item.mail_sec.mx %}ok{% else %}bad{% endif %}">MX</span>
           <span class="pill {% if item.mail_sec.spf %}ok{% else %}bad{% endif %}">SPF</span>
@@ -58,6 +57,7 @@
         <span class="muted">—</span>
         {% endif %}
       </td>
+      {% endif %}
       <td class="row-actions">
         <form method="post" action="/u/domains/{{ item.domain }}/delete"
               onsubmit="return confirm('Delete domain assignment {{ item.domain }}?')">

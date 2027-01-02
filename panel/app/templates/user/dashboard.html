@@ -3,7 +3,7 @@
 {% block content %}
 <header class="page-head">
   <h1>Welcome, {{ user.display_name or user.username }}</h1>
-  <p class="muted">Your domains, quotas, and mail security for this account.</p>
+  <p class="muted">Your domains{% if features.mail %}, quotas, and mail security{% else %} and quotas{% endif %} for this account.</p>
 </header>
 
 {% if flash_ok %}<p class="alert ok">{{ flash_ok }}</p>{% endif %}
@@ -26,9 +26,9 @@
     {% set items = [
       ('Disk', quota.usage.disk_gb, quota.limits.disk_gb, 'GB'),
       ('Domains', quota.usage.domains, quota.limits.domains, ''),
-      ('Sites', quota.usage.sites, quota.limits.sites, ''),
-      ('Mailboxes', quota.usage.mailboxes, quota.limits.mailboxes, '')
+      ('Sites', quota.usage.sites, quota.limits.sites, '')
     ] %}
+    {% if features.mail %}{% set items = items + [('Mailboxes', quota.usage.mailboxes, quota.limits.mailboxes, '')] %}{% endif %}
     {% for label, used, limit, unit in items %}
     <article class="ops-card">
       <div class="ops-card-head">

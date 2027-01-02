@@ -3,7 +3,7 @@
 {% block content %}
 <header class="page-head">
   <h1>Global settings</h1>
-  <p class="muted">Server-wide options. Account-scoped Sites, Databases, and Mail follow the sidebar user selector.</p>
+  <p class="muted">Server-wide options. Account-scoped Sites{% if features.mail %}, Databases, and Mail{% else %} and Databases{% endif %} follow the sidebar user selector.</p>
 </header>
 
 {% if error %}<p class="alert error">{{ error }}</p>{% endif %}

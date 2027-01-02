@@ -8,7 +8,7 @@
     a subdomain, such as <code>frank.example.com</code>, when it needs a
     different owner and credentials.
     Nameservers is a public DNS view vs Settings ns1/ns2.
-    Mail shows MX/SPF/DKIM/DMARC from this server’s zone when hosted here (else public DNS).
+    {% if features.mail %}Mail shows MX/SPF/DKIM/DMARC from this server’s zone when hosted here (else public DNS).{% endif %}
   </p>
   {% if is_admin and features.dns %}
   <p><a href="/nameservers">Nameserver setup, secondary DNS and registrar steps →</a></p>
@@ -51,7 +51,7 @@
       <th>Owner</th>
       <th>Zone</th>
       <th>Nameservers</th>
-      <th>Mail</th>
+      {% if features.mail %}<th>Mail</th>{% endif %}
       <th></th>
     </tr>
   </thead>
@@ -76,10 +76,9 @@
         <span class="muted">—</span>
         {% endif %}
       </td>
+      {% if features.mail %}
       <td>
-        {% if not features.mail %}
-        <span class="muted">n/a</span>
-        {% elif item.mail_sec %}
+        {% if item.mail_sec %}
         <div class="sec-pills" title="{{ item.mail_sec.detail }}">
           <span class="pill {% if item.mail_sec.mx %}ok{% else %}bad{% endif %}">MX</span>
           <span class="pill {% if item.mail_sec.spf %}ok{% else %}bad{% endif %}">SPF</span>
@@ -90,6 +89,7 @@
         <span class="muted">—</span>
         {% endif %}
       </td>
+      {% endif %}
       <td class="row-actions">
         <form method="post" action="/domains/{{ item.domain }}/delete"
               onsubmit="return confirm('Delete domain assignment {{ item.domain }}?')">
@@ -118,11 +118,11 @@
 {% for line in guidance.ns %}{{ line }}
 {% endfor %}{% for line in guidance.ns_glue %}{{ line }}
 {% endfor %}
-{% endif %}{{ guidance.mx }}
+{% endif %}{% if features.mail %}{{ guidance.mx }}
 {{ guidance.spf }}
 {{ guidance.dmarc }}
 # {{ guidance.dkim_note }}
-# {{ guidance.ptr_note }}</pre>
+# {{ guidance.ptr_note }}{% else %}{{ guidance.a_record }}{% endif %}</pre>
 </section>
 {% endif %}
 

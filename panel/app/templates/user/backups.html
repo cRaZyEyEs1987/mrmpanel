@@ -49,7 +49,7 @@
       </div>
       <label class="radio-row">
         <input type="radio" name="scope" value="account">
-        <span><strong>Full account</strong> — every site, every database, and your mailbox settings in one archive</span>
+        <span><strong>Full account</strong> — every site{% if features.mail %}, every database, and your mailbox settings{% else %} and every database{% endif %} in one archive</span>
       </label>
     </fieldset>
 

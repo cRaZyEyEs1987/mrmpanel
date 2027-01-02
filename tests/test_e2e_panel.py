@@ -124,3 +124,36 @@ def test_import_page_for_admin(client):
         data={"archive": "example.com.tar.gz", "password": "short", "csrf_token": token},
     )
     assert "at least 10 characters" in r.text
+
+
+def _admin(client):
+    import sys
+
+    token = _csrf(client)
+    client.post("/login", data={"username": "admin", "password": "x", "csrf_token": token})
+    data_dir = sys.modules["app.main"].get_settings().data_dir
+    pw = (data_dir / "secrets" / "admin_password").read_text().strip()
+    client.post("/login", data={"username": "admin", "password": pw, "csrf_token": token})
+    return data_dir
+
+
+@pytest.mark.parametrize("mail", [False, True])
+def test_mail_features_follow_the_install_choice(client, mail):
+    """A server installed without mail shows no mail links, columns or limits."""
+    import json
+
+    data_dir = _admin(client)
+    features = data_dir / "features.json"
+    current = json.loads(features.read_text()) if features.exists() else {}
+    features.write_text(json.dumps({**current, "web": True, "mail": mail, "mariadb": True}))
+    pages = {path: client.get(path) for path in ("/", "/users", "/domains", "/settings", "/import")}
+    for path, r in pages.items():
+        assert r.status_code == 200, path
+        assert ('href="/admin/spam"' in r.text) is mail, path
+        assert ("Mail module off" not in r.text), path
+        assert ("badge\">off" not in r.text), path
+    assert ("Mailboxes" in pages["/users"].text) is mail
+    assert ("<th>Mail</th>" in pages["/domains"].text) is mail
+    assert ("mailboxes" in pages["/import"].text) is mail
+    spam = client.get("/admin/spam")
+    assert ("not selected during install" in spam.text) is (not mail)

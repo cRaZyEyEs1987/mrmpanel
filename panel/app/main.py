@@ -2183,6 +2183,12 @@ async def admin_spam(request: Request):
     gate = require_admin(request)
     if isinstance(gate, RedirectResponse):
         return gate
+    if not load_features().get("mail"):
+        return templates.TemplateResponse(
+            request,
+            "module_disabled.html",
+            ctx(request, module="Spam filter", reason="Mail was not selected during install."),
+        )
     spam_status = spam.get_rspamd_status()
     settings = spam.get_spam_settings()
     whitelist = spam.get_whitelist()

@@ -8,13 +8,13 @@
 
 {% if inventory.empty %}
 <section class="card-form">
-  <p class="alert info">This account owns nothing — no sites, domains, databases, or mailboxes. It can be deleted safely.</p>
+  <p class="alert info">This account owns nothing — no sites, domains{% if features.mail %}, databases, or mailboxes{% else %} or databases{% endif %}. It can be deleted safely.</p>
 </section>
 {% else %}
 <section class="card-form">
   <p class="alert error">
     <strong>Warning:</strong> deleting <strong>{{ target_user }}</strong> will also permanently
-    destroy everything listed below — files, databases, mailboxes, and domain assignments.
+    destroy everything listed below — files, databases,{% if features.mail %} mailboxes,{% endif %} and domain assignments.
   </p>
 
   {% if inventory.domains %}
